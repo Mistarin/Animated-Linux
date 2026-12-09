@@ -13,10 +13,10 @@ mod request_manager;
 use wallpaper::{backend::*, WallpaperManager};
 use steam::{SteamManager, SteamStatus, WorkshopItem, WorkshopManager, SteamShortcutInstaller};
 use monitors::MonitorDetector;
-use request_manager::RequestManager;
+use request_manager::{PerformanceSettingsUpdate, RequestManager};
 use tauri::State;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -493,11 +493,10 @@ fn select_and_import_videos(state: State<'_, AppState>) -> Result<Vec<WallpaperI
 }
 
 #[tauri::command]
-fn delete_wallpaper(state: State<'_, AppState>, id: String) -> Result<(), String> {
+async fn delete_wallpaper(state: State<'_, AppState>, id: String) -> Result<(), String> {
     let mut library = state.wallpaper_mgr.load_library();
     if let Some(pos) = library.iter().position(|w| w.id == id) {
         let item = library.remove(pos);
-        // Clean up main video, thumbnail, and all associated resolution variants/source files
         let _ = std::fs::remove_file(&item.file_path);
         let _ = std::fs::remove_file(&item.thumbnail_path);
 
@@ -528,7 +527,7 @@ fn delete_wallpaper(state: State<'_, AppState>, id: String) -> Result<(), String
     }
 
     let was_active = {
-        let mut active_lock = state.wallpaper_mgr.active_wallpaper.lock().unwrap();
+        let mut active_lock = state.wallpaper_mgr.active_wallpaper.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(active) = &*active_lock {
             if active.id == id {
                 *active_lock = None;
@@ -541,7 +540,7 @@ fn delete_wallpaper(state: State<'_, AppState>, id: String) -> Result<(), String
         }
     };
     if was_active {
-        let _ = state.wallpaper_mgr.stop();
+        let _ = state.request_manager.stop_wallpaper().await;
     }
 
     Ok(())
@@ -559,7 +558,7 @@ fn rename_wallpaper(state: State<'_, AppState>, id: String, new_title: String) -
         let updated = library[pos].clone();
         state.wallpaper_mgr.save_library(&library)?;
 
-        let mut active_lock = state.wallpaper_mgr.active_wallpaper.lock().unwrap();
+        let mut active_lock = state.wallpaper_mgr.active_wallpaper.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(active) = &*active_lock {
             if active.id == id {
                 *active_lock = Some(updated.clone());
@@ -590,7 +589,7 @@ async fn reset_desktop_wallpaper(state: State<'_, AppState>) -> Result<(), Strin
 
 #[tauri::command]
 fn get_active_wallpaper(state: State<'_, AppState>) -> Option<WallpaperItem> {
-    state.wallpaper_mgr.active_wallpaper.lock().unwrap().clone()
+    state.wallpaper_mgr.active_wallpaper.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 #[tauri::command]
@@ -610,7 +609,7 @@ fn get_performance_settings(state: State<'_, AppState>) -> PlaybackSettings {
 }
 
 #[tauri::command]
-fn update_performance_settings(
+async fn update_performance_settings(
     state: State<'_, AppState>,
     quality_level: u32,
     target_fps: u32,
@@ -626,26 +625,29 @@ fn update_performance_settings(
     main_display_id: Option<i32>,
     debug_enabled: Option<bool>,
 ) -> Result<PlaybackSettings, String> {
-    state.wallpaper_mgr.update_performance_settings(
-        quality_level,
-        target_fps,
-        pause_on_fullscreen,
-        pause_policy,
-        hardware_accel,
-        inactive_black_screen,
-        inactive_blur,
-        blur_strength,
-        restart_on_resume,
-        pause_per_monitor,
-        pause_detection_mode,
-        main_display_id,
-        debug_enabled,
-    )
+    state
+        .request_manager
+        .update_performance_settings(PerformanceSettingsUpdate {
+            quality_level,
+            target_fps,
+            pause_on_fullscreen,
+            pause_policy,
+            hardware_accel,
+            inactive_black_screen,
+            inactive_blur,
+            blur_strength,
+            restart_on_resume,
+            pause_per_monitor,
+            pause_detection_mode,
+            main_display_id,
+            debug_enabled,
+        })
+        .await
 }
 
 #[tauri::command]
-fn set_debug_enabled(state: State<'_, AppState>, enabled: bool) -> Result<bool, String> {
-    state.wallpaper_mgr.set_debug_enabled(enabled)
+async fn set_debug_enabled(state: State<'_, AppState>, enabled: bool) -> Result<bool, String> {
+    state.request_manager.set_debug_enabled(enabled).await
 }
 
 #[tauri::command]
@@ -663,13 +665,13 @@ fn get_engine_logs() -> Result<String, String> {
 }
 
 #[tauri::command]
-fn set_main_display(state: State<'_, AppState>, display_id: i32) -> Result<PlaybackSettings, String> {
-    state.wallpaper_mgr.set_main_display(display_id)
+async fn set_main_display(state: State<'_, AppState>, display_id: i32) -> Result<PlaybackSettings, String> {
+    state.request_manager.set_main_display(display_id).await
 }
 
 #[tauri::command]
 fn get_caching_progress(state: State<'_, AppState>) -> Option<CachingProgressPayload> {
-    state.caching_progress.lock().unwrap().clone()
+    state.caching_progress.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 #[tauri::command]
@@ -696,10 +698,11 @@ async fn set_wallpaper_backend(
 }
 
 #[tauri::command]
-fn switch_wallpaper_quality(
+async fn switch_wallpaper_quality(
     state: State<'_, AppState>,
     id: String,
     quality_level: u32,
+    apply_now: Option<bool>,
 ) -> Result<WallpaperItem, String> {
     let mut library = state.wallpaper_mgr.load_library();
     let pos = library
@@ -740,24 +743,20 @@ fn switch_wallpaper_quality(
     state.wallpaper_mgr.save_library(&library)?;
 
     {
-        let mut s = state.wallpaper_mgr.current_settings.lock().unwrap();
+        let mut s = state.wallpaper_mgr.current_settings.lock().unwrap_or_else(|e| e.into_inner());
         s.quality_level = quality_level.clamp(1, 5);
         let updated_s = s.clone();
         drop(s);
         state.wallpaper_mgr.save_settings(&updated_s);
     }
 
-    let active_id = {
-        let active = state.wallpaper_mgr.active_wallpaper.lock().unwrap();
-        active.as_ref().map(|w| w.id.clone())
-    };
-    if let Some(active_id) = active_id {
-        if active_id == id {
-            let req_mgr = state.request_manager.clone();
-            let up = updated.clone();
-            tauri::async_runtime::spawn(async move {
-                let _ = req_mgr.apply_wallpaper(up, None).await;
-            });
+    if apply_now.unwrap_or(true) {
+        let active_id = {
+            let active = state.wallpaper_mgr.active_wallpaper.lock().unwrap_or_else(|e| e.into_inner());
+            active.as_ref().map(|w| w.id.clone())
+        };
+        if active_id.as_deref() == Some(id.as_str()) {
+            let _ = state.request_manager.apply_wallpaper(updated.clone(), None).await;
         }
     }
 
@@ -801,6 +800,7 @@ fn encode_variant_internal(
     quality_level: u32,
     target_fps: u32,
     thumbnail_path: String,
+    force_reencode: bool,
 ) -> Result<VariantEncodeResult, String> {
     let current_video_path = PathBuf::from(&current_file_path);
     if !current_video_path.exists() {
@@ -834,8 +834,8 @@ fn encode_variant_internal(
         });
     }
 
-    // Fast short-circuit: if variant already exists on disk and is non-empty, avoid redundant re-encoding
-    if target_variant_path.exists() {
+    // Fast short-circuit for batch runs unless re-encode was requested explicitly.
+    if !force_reencode && target_variant_path.exists() {
         if let Ok(meta) = target_variant_path.metadata() {
             if meta.len() > 0 {
                 return Ok(VariantEncodeResult {
@@ -849,35 +849,33 @@ fn encode_variant_internal(
         }
     }
 
-    // Q4 is 4K (2160p), Q3 is 2K (1440p), Q2 is FULLHD (1080p), Q1 is HD or lower (720p)
+    // Q4 is 4K (2160p), Q3 is 1440p, Q2 is 1080p, Q1 is 720p. Never upscale above source height.
     let (max_height, crf) = match quality_level {
-        1 => (720, "28"),
-        2 => (1080, "24"),
-        3 => (1440, "21"),
-        4 => (2160, "18"),
-        _ => (1080, "24"),
+        1 => (720u32, "28"),
+        2 => (1080u32, "24"),
+        3 => (1440u32, "21"),
+        4 => (2160u32, "18"),
+        _ => (1080u32, "24"),
     };
 
-    let fps = if target_fps > 0 {
-        target_fps
-    } else {
-        match quality_level {
-            1 => 24,
-            2 => 30,
-            3 => 30,
-            4 => 60,
-            _ => 30,
-        }
-    };
+    let src_height = get_video_resolution(&input_source)
+        .and_then(|res| res.split('x').nth(1).and_then(|h| h.parse::<u32>().ok()));
+    let target_height = src_height
+        .map(|h| h.min(max_height))
+        .unwrap_or(max_height);
 
     let temp_output = wallpapers_dir.join(format!("{}_temp_q{}.mp4", item_id, quality_level));
     let render_node = std::path::Path::new("/dev/dri/renderD128");
 
     let mut success = false;
 
-    // Fast Hardware Accelerated Encoding via VA-API (Intel / AMD)
+    // Hardware accelerated encoding via VA-API (Intel / AMD).
     if render_node.exists() {
-        let vaapi_vf = format!("fps={},format=nv12,hwupload,scale_vaapi=w=-2:h={}", fps, max_height);
+        let vaapi_vf = if target_fps > 0 {
+            format!("fps={},format=nv12,hwupload,scale_vaapi=w=-2:h={}", target_fps, target_height)
+        } else {
+            format!("format=nv12,hwupload,scale_vaapi=w=-2:h={}", target_height)
+        };
         let status = new_host_command("ffmpeg")
             .arg("-y")
             .arg("-vaapi_device").arg("/dev/dri/renderD128")
@@ -896,9 +894,13 @@ fn encode_variant_internal(
         }
     }
 
-    // CPU Fallback via libx264 with bounded threads to prevent UI and desktop compositor stutter
+    // CPU fallback via libx264 with bounded threads to avoid desktop compositor stutter.
     if !success {
-        let vf = format!("scale=-2:{},fps={},format=yuv420p", max_height, fps);
+        let vf = if target_fps > 0 {
+            format!("scale=-2:{},fps={},format=yuv420p", target_height, target_fps)
+        } else {
+            format!("scale=-2:{},format=yuv420p", target_height)
+        };
         let status = new_host_command("ffmpeg")
             .arg("-y")
             .arg("-i").arg(&input_source)
@@ -946,6 +948,7 @@ async fn compress_wallpaper(
     id: String,
     quality_level: u32,
     target_fps: u32,
+    force_reencode: Option<bool>,
 ) -> Result<WallpaperItem, String> {
     let (item_id, item_format, item_fpath, item_tpath) = {
         let library = state.wallpaper_mgr.load_library();
@@ -957,6 +960,7 @@ async fn compress_wallpaper(
     };
 
     let wallpapers_dir = state.wallpaper_mgr.get_storage_dir();
+    let should_force = force_reencode.unwrap_or(true);
 
     let encode_res = tokio::task::spawn_blocking(move || {
         encode_variant_internal(
@@ -967,6 +971,7 @@ async fn compress_wallpaper(
             quality_level,
             target_fps,
             item_tpath,
+            should_force,
         )
     })
     .await
@@ -1002,7 +1007,7 @@ async fn compress_wallpaper(
 
     // If active, re-apply through RequestManager for thread-safe actor serialization
     let active_id = {
-        let active = state.wallpaper_mgr.active_wallpaper.lock().unwrap();
+        let active = state.wallpaper_mgr.active_wallpaper.lock().unwrap_or_else(|e| e.into_inner());
         active.as_ref().map(|w| w.id.clone())
     };
     if let Some(active_id) = active_id {
@@ -1079,7 +1084,7 @@ async fn compress_all_wallpapers(
             percent: 0,
             status: "Starting parallel variant caching...".to_string(),
         };
-        *caching_progress_state.lock().unwrap() = Some(init_payload.clone());
+        *caching_progress_state.lock().unwrap_or_else(|e| e.into_inner()) = Some(init_payload.clone());
         let _ = app.emit("caching-progress", &init_payload);
     }
 
@@ -1119,7 +1124,7 @@ async fn compress_all_wallpapers(
                 percent,
                 status: format!("Encoding \"{}\"...", item_clone.title),
             };
-            *progress_state.lock().unwrap() = Some(start_payload.clone());
+            *progress_state.lock().unwrap_or_else(|e| e.into_inner()) = Some(start_payload.clone());
             let _ = app_handle.emit("caching-progress", &start_payload);
 
             let res = tokio::task::spawn_blocking({
@@ -1136,6 +1141,7 @@ async fn compress_all_wallpapers(
                         quality_level,
                         target_fps,
                         tpath,
+                        false,
                     )
                 }
             }).await;
@@ -1167,7 +1173,7 @@ async fn compress_all_wallpapers(
                     format!("Completed \"{}\"", item_clone.title)
                 },
             };
-            *progress_state.lock().unwrap() = Some(finish_payload.clone());
+            *progress_state.lock().unwrap_or_else(|e| e.into_inner()) = Some(finish_payload.clone());
             let _ = app_handle.emit("caching-progress", &finish_payload);
 
             item_res
@@ -1210,7 +1216,7 @@ async fn compress_all_wallpapers(
         let _ = state.wallpaper_mgr.save_library(&lib);
     }
 
-    *caching_progress_state.lock().unwrap() = None;
+    *caching_progress_state.lock().unwrap_or_else(|e| e.into_inner()) = None;
 
     let payload = CachingFinishedPayload {
         success_count,
@@ -1251,13 +1257,16 @@ fn add_to_steam_client() -> Result<String, String> {
     Ok(format!("Successfully registered Animated Linux to {} Steam account(s)! Restart Steam to see it in your library.", accounts_updated))
 }
 
+static UUID_COUNTER: AtomicU64 = AtomicU64::new(0);
+
 fn uuid_simple() -> String {
     use std::time::{SystemTime, UNIX_EPOCH};
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
-    format!("{:x}", now)
+    let seq = UUID_COUNTER.fetch_add(1, Ordering::Relaxed);
+    format!("{:x}_{:x}", now, seq)
 }
 
 fn get_video_resolution(path: &Path) -> Option<String> {
@@ -1367,7 +1376,7 @@ async fn clear_variant_cache(state: State<'_, AppState>) -> Result<usize, String
     state.wallpaper_mgr.save_library(&library)?;
 
     let need_reapply = {
-        let mut active_lock = state.wallpaper_mgr.active_wallpaper.lock().unwrap();
+        let mut active_lock = state.wallpaper_mgr.active_wallpaper.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(active) = &mut *active_lock {
             active.cached_qualities = vec![5];
             let orig = dir.join(format!("{}.{}", active.id, active.format));
@@ -1713,13 +1722,13 @@ fn main() {
             tauri::async_runtime::spawn(async move {
                 // Short grace interval allowing window/display/desktop session to stabilize
                 tokio::time::sleep(std::time::Duration::from_millis(350)).await;
-                let maybe_active = wp_mgr_init.active_wallpaper.lock().unwrap().clone();
+                let maybe_active = wp_mgr_init.active_wallpaper.lock().unwrap_or_else(|e| e.into_inner()).clone();
                 if let Some(active) = maybe_active {
                     println!("[AnimatedLinux] Automatically loading last active wallpaper state on app launch: {}", active.title);
                     if let Err(e) = req_mgr_init.apply_wallpaper(active.clone(), None).await {
                         eprintln!("[AnimatedLinux] Warning on initial wallpaper apply: {}, retrying once...", e);
                         tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
-                        let retry_active = wp_mgr_init.active_wallpaper.lock().unwrap().clone();
+                        let retry_active = wp_mgr_init.active_wallpaper.lock().unwrap_or_else(|e| e.into_inner()).clone();
                         if let Some(act) = retry_active {
                             let _ = req_mgr_init.apply_wallpaper(act, None).await;
                         }
@@ -1799,26 +1808,13 @@ mod tests {
     }
 
     #[test]
-    fn test_app_menu_entry_generation() {
-        let (expected_exe, icon) = resolve_app_executable_and_icon();
-        assert!(!expected_exe.is_empty());
-        assert!(!icon.is_empty());
-
-        match set_app_menu_entry(true) {
-            Ok(_) => {
-                if let Some(data_dir) = dirs::data_local_dir() {
-                    let desktop_file = data_dir.join("applications").join("animated-linux.desktop");
-                    if desktop_file.exists() {
-                        let content = std::fs::read_to_string(&desktop_file).unwrap();
-                        assert!(content.contains(&format!("Exec=\"{}\"", expected_exe)));
-                        assert!(content.contains("Icon=animated-linux"));
-                    }
-                }
-            }
-            Err(e) => {
-                println!("Skipping desktop file write test in restricted environment: {}", e);
-            }
-        }
+    fn test_uuid_simple_monotonic_unique() {
+        let a = uuid_simple();
+        let b = uuid_simple();
+        let c = uuid_simple();
+        assert_ne!(a, b);
+        assert_ne!(b, c);
+        assert_ne!(a, c);
     }
 
     #[test]

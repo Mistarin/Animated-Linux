@@ -5,13 +5,9 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="dark" />
     <title>Animated Linux</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="/src/styles/theme.css" />
   </head>
   <body>
-    <!-- Frameless Window Edge Resize Handles -->
     <div class="resize-handle top" data-direction="North"></div>
     <div class="resize-handle bottom" data-direction="South"></div>
     <div class="resize-handle left" data-direction="West"></div>
@@ -21,201 +17,331 @@
     <div class="resize-handle bottom-left" data-direction="SouthWest"></div>
     <div class="resize-handle bottom-right" data-direction="SouthEast"></div>
 
-    <!-- Top Header -->
-    <header class="header" data-tauri-drag-region>
+    <div class="window-drop-overlay hidden" id="window-drop-overlay" aria-hidden="true">
+      <div class="window-drop-frame">
+        <span id="icon-drop-overlay"></span>
+        <div class="window-drop-title">Drop videos or folders to import</div>
+        <div class="window-drop-sub">MP4, WebM, MKV, MOV, GIF, AVI and subdirectories</div>
+      </div>
+    </div>
+
+    <header class="top-rail" data-tauri-drag-region>
       <div class="brand" data-tauri-drag-region>
-        <img src="/icons/32x32.png" alt="Animated Linux Logo" class="brand-icon" id="brand-icon" data-tauri-drag-region />
-        <span class="brand-title" data-tauri-drag-region>Animated Linux</span>
-        <span class="brand-badge" data-tauri-drag-region>Git Edition</span>
+        <img src="/icons/32x32.png" alt="Animated Linux" width="24" height="24" class="brand-icon" id="brand-icon" data-tauri-drag-region />
+        <h1 class="brand-title" data-tauri-drag-region>Animated Linux</h1>
       </div>
 
-      <div class="header-right" data-tauri-drag-region="false">
-        <div class="window-controls" data-tauri-drag-region="false">
-          <button class="win-btn win-min" id="btn-win-min" title="Minimize" aria-label="Minimize" data-tauri-drag-region="false">
+      <nav class="nav-segmented" role="tablist" aria-label="Workspace sections" data-tauri-drag-region="false">
+        <button type="button" class="nav-tab active" role="tab" aria-selected="true" aria-controls="tab-library" data-tab="library" id="tab-btn-library">
+          <span id="icon-tab-library"></span>
+          <span>Library</span>
+        </button>
+        <button type="button" class="nav-tab" role="tab" aria-selected="false" aria-controls="tab-displays" data-tab="displays" id="tab-btn-displays">
+          <span id="icon-tab-displays"></span>
+          <span>Displays</span>
+        </button>
+        <button type="button" class="nav-tab" role="tab" aria-selected="false" aria-controls="tab-settings" data-tab="settings" id="tab-btn-settings">
+          <span id="icon-tab-settings"></span>
+          <span>Settings</span>
+        </button>
+      </nav>
+
+      <div class="rail-right" data-tauri-drag-region="false">
+        <button type="button" class="btn btn-surface btn-rail-import" id="btn-import" title="Import video files (Ctrl+I)">
+          <span id="icon-import-slot" class="accent-icon"></span>
+          <span>Import</span>
+        </button>
+        <div class="window-controls">
+          <button type="button" class="win-btn win-min" id="btn-win-min" title="Minimize" aria-label="Minimize window">
             <span id="icon-win-min"></span>
           </button>
-          <button class="win-btn win-max" id="btn-win-max" title="Maximize" aria-label="Maximize" data-tauri-drag-region="false">
+          <button type="button" class="win-btn win-max" id="btn-win-max" title="Maximize" aria-label="Maximize window">
             <span id="icon-win-max"></span>
           </button>
-          <button class="win-btn win-close" id="btn-win-close" title="Close" aria-label="Close" data-tauri-drag-region="false">
+          <button type="button" class="win-btn win-close" id="btn-win-close" title="Close" aria-label="Close window">
             <span id="icon-win-close"></span>
           </button>
         </div>
       </div>
     </header>
 
-    <!-- Navigation Bar -->
-    <nav class="nav-bar" data-tauri-drag-region>
-      <div class="nav-tab active" data-tab="library" id="tab-btn-library">
-        <span id="icon-tab-library"></span>
-        <span>My Library</span>
-      </div>
-      <div class="nav-tab" data-tab="displays" id="tab-btn-displays">
-        <span id="icon-tab-displays"></span>
-        <span>Displays (<span id="display-count">1</span>)</span>
-      </div>
-      <div class="nav-tab" data-tab="settings" id="tab-btn-settings">
-        <span id="icon-tab-settings"></span>
-        <span>Settings</span>
-      </div>
-    </nav>
-
-    <!-- Main View Tabs -->
     <main class="main-view" id="main-content">
-      <!-- Library Tab -->
-      <section id="tab-library">
-        <div class="section-header">
-          <div style="display: flex; align-items: center; gap: 10px;">
-            <h2 class="section-title">Installed Wallpapers</h2>
-            <span class="badge-count" id="library-count-badge">0</span>
+      <section id="tab-library" class="view-section" role="tabpanel" aria-labelledby="tab-btn-library">
+        <div class="stage-deck" id="active-stage">
+          <div class="stage-viewport">
+            <img src="/icons/128x128.png" width="640" height="360" id="stage-thumb" class="stage-thumb is-placeholder" alt="Active wallpaper preview" />
+            <video id="stage-video" class="stage-video" width="640" height="360" muted loop playsinline preload="auto"></video>
+            <div class="stage-scrim">
+              <div class="stage-top-meta">
+                <button type="button" class="btn btn-ghost-scrim hidden" id="btn-stage-preview-toggle" title="Pause or resume preview motion" aria-label="Pause preview motion">
+                  Pause preview
+                </button>
+              </div>
+              <div class="stage-bottom-meta">
+                <h2 class="stage-title" id="stage-title">No wallpaper running</h2>
+                <div class="stage-telemetry" id="stage-telemetry">Select a video below or drop files anywhere in this window.</div>
+              </div>
+            </div>
           </div>
-          <div style="display: flex; align-items: center; gap: 8px;">
-            <select id="select-library-sort" class="select-sort" title="Sort wallpapers">
-              <option value="recent">Recently Added</option>
-              <option value="title-asc">Name (A–Z)</option>
-              <option value="title-desc">Name (Z–A)</option>
-              <option value="duration">Duration</option>
-              <option value="res">Resolution</option>
-            </select>
+
+          <div class="stage-console">
+            <div class="console-block">
+              <div class="console-block-label">Playback</div>
+              <div class="console-transport">
+                <button type="button" class="btn btn-primary console-play-btn" id="btn-stage-play">
+                  <span id="icon-stage-play"></span>
+                  <span id="label-stage-play">Play</span>
+                </button>
+                <button type="button" class="btn btn-surface" id="btn-stage-stop" title="Stop and restore static desktop">
+                  <span id="icon-stage-stop"></span>
+                  <span>Stop</span>
+                </button>
+                <button type="button" class="btn btn-surface" id="btn-stage-configure" title="Open engine settings">
+                  <span id="icon-stage-settings"></span>
+                  <span>Settings</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="console-block">
+              <div class="console-block-header">
+                <span class="console-block-label">When paused or covered</span>
+                <span class="mono-readout" id="stage-effect-readout">Keep frame</span>
+              </div>
+              <div class="segmented-3" role="group" aria-label="Inactive wallpaper behaviors">
+                <button type="button" class="seg-btn" aria-pressed="false" data-toggle-effect="blur" id="quick-toggle-blur">Blur</button>
+                <button type="button" class="seg-btn" aria-pressed="false" data-toggle-effect="black" id="quick-toggle-black">Black</button>
+                <button type="button" class="seg-btn" aria-pressed="false" data-toggle-effect="restart" id="quick-toggle-restart">Restart</button>
+              </div>
+              <div class="console-blur-row hidden" id="stage-blur-row">
+                <label for="stage-blur-slider" class="console-blur-label">Blur radius</label>
+                <input type="range" id="stage-blur-slider" min="1" max="64" value="32" />
+                <span class="mono-readout" id="stage-blur-val">32px</span>
+              </div>
+            </div>
+
+            <div class="console-footer-strip">
+              <div class="telemetry-pair">
+                <span class="telemetry-key">Engine</span>
+                <span class="telemetry-val" id="stage-backend-label">Reborn</span>
+              </div>
+              <div class="telemetry-pair">
+                <span class="telemetry-key">Profile</span>
+                <span class="telemetry-val mono-readout" id="stage-quality-label">Q5</span>
+              </div>
+              <div class="telemetry-pair">
+                <span class="telemetry-key">Pause rule</span>
+                <span class="telemetry-val" id="stage-policy-label">Never</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="gallery-toolbar">
+          <div class="toolbar-left">
+            <h2 class="section-title">Wallpapers</h2>
             <div class="search-input-wrapper">
               <span class="search-icon" id="icon-search-slot"></span>
-              <input type="text" id="search-library" class="search-input" placeholder="Search (Ctrl+F)..." />
-              <button class="btn-clear-search hidden" id="btn-clear-search" title="Clear search">
+              <input type="text" id="search-library" class="search-input" aria-label="Filter wallpapers by title" placeholder="Filter library (Ctrl+F)" />
+              <button type="button" class="btn-clear-search hidden" id="btn-clear-search" title="Clear filter" aria-label="Clear filter">
                 <span id="icon-clear-search-slot"></span>
               </button>
             </div>
-            <button class="btn btn-secondary" id="btn-import-folder" title="Import Entire Folder of Videos Recursively">
+          </div>
+
+          <div class="toolbar-right">
+            <label for="select-library-sort" class="sr-only">Sort wallpapers</label>
+            <select id="select-library-sort" class="select-control" title="Sort wallpapers">
+              <option value="recent">Recently added</option>
+              <option value="title-asc">Name (A-Z)</option>
+              <option value="title-desc">Name (Z-A)</option>
+              <option value="duration">Longest first</option>
+              <option value="res">Highest resolution</option>
+            </select>
+            <button type="button" class="btn btn-surface" id="btn-import-folder" title="Import all videos inside a folder">
               <span id="icon-import-folder-slot"></span>
               <span>Import Folder</span>
             </button>
-            <button class="btn btn-secondary btn-header-folder" id="btn-open-folder" title="Open Wallpapers Storage Folder in File Manager">
+            <button type="button" class="btn btn-surface" id="btn-open-folder" title="Open wallpaper folder in file manager">
               <span id="icon-folder-slot"></span>
-              <span>Folder</span>
+              <span>Open Folder</span>
             </button>
           </div>
         </div>
 
         <div class="grid-cards" id="library-grid">
-          <!-- Wallpaper cards dynamically populated -->
-        </div>
-
-        <div style="margin-top: 24px;">
-          <div class="dropzone" id="dropzone">
-            <div class="dropzone-icon" id="icon-dropzone-slot"></div>
-            <div class="dropzone-text">Drop video files or folders here or click to browse</div>
-            <div class="dropzone-sub">Supports MP4, WebM, MKV, GIF, MOV, AVI, FLV, M4V, WMV, TS & Subdirectories</div>
-            <div class="dropzone-actions">
-              <button class="btn btn-secondary btn-sm" id="btn-browse-files" type="button">Select Files</button>
-              <button class="btn btn-secondary btn-sm" id="btn-browse-folder" type="button">Select Folder</button>
-            </div>
+          <div class="state-panel">
+            <div class="state-panel-title">Loading wallpapers...</div>
+            <p class="state-panel-sub">Reading local library metadata and cached resolution variants.</p>
           </div>
         </div>
       </section>
 
-      <!-- Displays Tab -->
-      <section id="tab-displays" class="hidden">
-        <div class="section-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;">
+      <section id="tab-displays" class="view-section hidden" role="tabpanel" aria-labelledby="tab-btn-displays">
+        <div class="view-header">
           <div>
             <h2 class="section-title">Connected Displays</h2>
-            <p style="font-size: 0.78rem; color: var(--text-muted); margin-top: 2px;">
-              Manage active wallpaper outputs and configure the primary main display source.
-            </p>
+            <p class="section-subtitle">Choose which monitor tracks active windows or push the active wallpaper to a single output.</p>
           </div>
-          <div style="display: flex; align-items: center; gap: 8px;">
-            <span style="font-size: 0.82rem; color: var(--text-secondary); white-space: nowrap;">Main Source Display:</span>
-            <select id="select-main-display-top" class="select-sort" style="min-width: 170px;" title="Select the main display source used for active window tracking">
-              <!-- Dynamically populated -->
-            </select>
+          <div class="toolbar-right">
+            <label for="select-main-display-top" class="inline-field-label">Main source</label>
+            <select id="select-main-display-top" class="select-control" style="min-width: 190px;"></select>
           </div>
         </div>
-        <div id="displays-list" style="display: flex; flex-direction: column; gap: 12px; margin-top: 14px;">
-          <!-- Display items dynamically populated -->
+
+        <div id="displays-list" class="displays-canvas">
+          <div class="state-panel">
+            <div class="state-panel-title">Detecting monitors...</div>
+            <p class="state-panel-sub">Querying display connectors, resolutions, and scaling.</p>
+          </div>
+        </div>
+
+        <div class="scope-panel">
+          <div class="scope-panel-copy">
+            <h3 class="sub-heading">Window tracking scope</h3>
+            <p class="section-subtitle" id="displays-scope-desc">Each monitor pauses independently when a window covers that screen.</p>
+          </div>
+          <div class="segmented-3 scope-segmented" role="radiogroup" aria-label="Window detection scope">
+            <button type="button" class="seg-btn active" role="radio" aria-checked="true" data-scope-mode="individual">Individual screens</button>
+            <button type="button" class="seg-btn" role="radio" aria-checked="false" data-scope-mode="main">Main display only</button>
+            <button type="button" class="seg-btn" role="radio" aria-checked="false" data-scope-mode="all">All screens</button>
+          </div>
         </div>
       </section>
 
-      <!-- Settings Tab -->
-      <section id="tab-settings" class="hidden">
-        <div class="section-header">
-          <h2 class="section-title">Application Settings</h2>
-        </div>
+      <section id="tab-settings" class="view-section hidden" role="tabpanel" aria-labelledby="tab-btn-settings">
+        <div class="settings-shell">
+          <aside class="settings-nav" aria-label="Settings sections">
+            <h2 class="settings-nav-title">Settings</h2>
+            <button type="button" class="settings-nav-item active" data-scroll-target="sec-effects">When paused</button>
+            <button type="button" class="settings-nav-item" data-scroll-target="sec-engine">Engine &amp; triggers</button>
+            <button type="button" class="settings-nav-item" data-scroll-target="sec-quality">Quality &amp; cache</button>
+            <button type="button" class="settings-nav-item" data-scroll-target="sec-system">Desktop &amp; window</button>
+            <button type="button" class="settings-nav-item" data-scroll-target="sec-diagnostics">Diagnostics</button>
+          </aside>
 
-        <div class="settings-grid">
-          <!-- Left Column: Engine & Playback Dynamics -->
-          <div class="settings-column">
-            <div class="settings-column-header">
-              <span id="icon-col-engine"></span>
-              <span>Engine & Playback Dynamics</span>
-            </div>
-
-            <!-- Card 1: Wallpaper Engine Backend -->
-            <div class="settings-card">
-              <div class="settings-card-header">
-                <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;">
-                  <h3 class="settings-card-title">Wallpaper Engine Backend</h3>
-                  <span class="settings-badge settings-badge-active" id="badge-backend-status">
-                    <span class="settings-badge-dot"></span>
-                    <span id="label-active-backend">KDE Plasma 6 (MPV Native)</span>
-                  </span>
-                </div>
-                <p class="settings-card-desc">
-                  Select the rendering engine pipeline. MPV native renders inside PlasmaShell under desktop icons; standalone mpvpaper creates a direct Wayland layer-shell surface.
-                </p>
+          <div class="settings-content">
+            <div class="settings-band" id="sec-effects">
+              <div class="band-head">
+                <h3 class="band-title">When paused or covered</h3>
+                <p class="band-desc">Enable any combination independently. Leave Blur and Fade to black off to hold the crisp paused frame.</p>
               </div>
 
-              <div>
-                <select id="setting-backend" style="width: 100%;">
-                  <option value="kde">KDE Plasma 6 (QtMultimedia - Desktop icons visible)</option>
-                  <option value="kde_mpv">KDE Plasma 6 (MPV Native - Desktop icons visible)</option>
-                  <option value="mpv">Standalone MPV Engine (mpvpaper - Wayland layer surface)</option>
-                </select>
-                <p id="desc-backend-mode" style="color: var(--text-muted); font-size: 0.75rem; margin-top: 8px; line-height: 1.45;">
-                  KDE Native QtMultimedia uses FFmpeg VA-API decoding inside PlasmaShell directly beneath desktop icons.
-                </p>
-              </div>
-            </div>
-
-            <!-- Card 2: Performance & Resolution Profiles -->
-            <div class="settings-card">
-              <div class="settings-card-header">
-                <h3 class="settings-card-title">Performance & Resolution Profiles</h3>
-                <p class="settings-card-desc">
-                  Tune wallpaper encoding resolution, rendering refresh rates, and GPU compute overhead.
-                </p>
-              </div>
-
-              <div style="display: flex; flex-direction: column; gap: 16px;">
-                <!-- Quality Slider -->
-                <div>
-                  <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
-                    <label style="font-size: 0.82rem; color: var(--text-secondary);">Active Profile Level (Q1 - Q5):</label>
-                    <span id="setting-quality-title" style="font-size: 0.82rem; font-weight: 500; color: var(--text-main);">Q5: Native (Source Resolution)</span>
+              <div class="settings-group">
+                <div class="setting-line">
+                  <div class="setting-line-text">
+                    <label for="chk-inactive-blur" class="setting-label">Soft blur</label>
+                    <div class="setting-subtext">Smoothly softens the paused wallpaper behind open windows and icons.</div>
                   </div>
-                  <input type="range" id="setting-quality-slider" min="1" max="5" value="5" step="1" style="width: 100%;" />
-                  <div id="setting-quality-desc" style="font-size: 0.76rem; color: var(--text-muted); margin-top: 4px;">
-                    Untouched source video preserving native frame rate, resolution, and original bitrate.
+                  <label class="switch">
+                    <input type="checkbox" id="chk-inactive-blur" />
+                    <span class="switch-slider"></span>
+                  </label>
+                </div>
+
+                <div class="setting-line hidden" id="row-blur-strength">
+                  <div class="setting-line-text">
+                    <label for="rng-blur-strength" class="setting-label">Blur radius</label>
+                    <div class="setting-subtext">Applies immediately on desktop (1 to 64 px).</div>
+                  </div>
+                  <div class="range-with-value">
+                    <input type="range" id="rng-blur-strength" min="1" max="64" value="32" style="width: 168px;" />
+                    <span class="mono-readout" id="lbl-blur-strength">32px</span>
                   </div>
                 </div>
 
-                <!-- FPS Setting -->
-                <div style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;">
-                  <div>
-                    <div style="font-size: 0.82rem; color: var(--text-secondary);">Target Rendering FPS:</div>
-                    <div style="font-size: 0.74rem; color: var(--text-muted); margin-top: 2px;">Limits playback refresh rate to eliminate wasted GPU draw cycles</div>
+                <div class="setting-line">
+                  <div class="setting-line-text">
+                    <label for="chk-inactive-black" class="setting-label">Fade to black</label>
+                    <div class="setting-subtext">Fades the desktop background to black while paused. Can be combined with Blur.</div>
                   </div>
-                  <select id="setting-fps-select" style="min-width: 170px;">
-                    <option value="15">15 FPS (Battery Saver)</option>
-                    <option value="24">24 FPS (Cinematic 24p)</option>
-                    <option value="30" selected>30 FPS (Smooth / Low GPU)</option>
-                    <option value="60">60 FPS (Fluid 60Hz)</option>
-                    <option value="0">Source / Native Rate</option>
+                  <label class="switch">
+                    <input type="checkbox" id="chk-inactive-black" />
+                    <span class="switch-slider"></span>
+                  </label>
+                </div>
+
+                <div class="setting-line">
+                  <div class="setting-line-text">
+                    <label for="chk-restart-on-resume" class="setting-label">Restart from 0:00 on resume</label>
+                    <div class="setting-subtext">Seeks back to the opening frame when resuming instead of continuing mid-loop.</div>
+                  </div>
+                  <label class="switch">
+                    <input type="checkbox" id="chk-restart-on-resume" />
+                    <span class="switch-slider"></span>
+                  </label>
+                </div>
+              </div>
+            </div>
+
+            <div class="settings-band" id="sec-engine">
+              <div class="band-head">
+                <h3 class="band-title">Engine &amp; pause triggers</h3>
+                <p class="band-desc">Select the rendering backend and when playback pauses to save GPU and battery.</p>
+              </div>
+
+              <div class="settings-group">
+                <div class="setting-line">
+                  <div class="setting-line-text">
+                    <label for="setting-backend" class="setting-label">Rendering backend</label>
+                    <div class="setting-subtext" id="desc-backend-mode">Runs QtMultimedia inside PlasmaShell beneath desktop icons.</div>
+                  </div>
+                  <select id="setting-backend" class="select-control" style="min-width: 260px;">
+                    <option value="kde">KDE Plasma 6 · QtMultimedia Reborn</option>
+                    <option value="kde_mpv">KDE Plasma 6 · MPV Native</option>
+                    <option value="mpv">Standalone mpvpaper (Wayland layer)</option>
                   </select>
                 </div>
 
-                <!-- Hardware Accel -->
-                <div class="setting-row">
-                  <div class="setting-row-text">
-                    <div class="setting-label">Hardware Acceleration</div>
-                    <div class="setting-subtext">Enable GPU hardware decoding (VA-API / NVDEC)</div>
+                <div class="setting-line">
+                  <div class="setting-line-text">
+                    <label for="setting-pause-policy" class="setting-label">Automatic pause rule</label>
+                    <div class="setting-subtext">Controls which window or power state pauses the desktop video.</div>
+                  </div>
+                  <select id="setting-pause-policy" class="select-control" style="min-width: 220px;">
+                    <option value="0" selected>Never pause (always play)</option>
+                    <option value="1">Fullscreen game or app</option>
+                    <option value="2">Maximized window</option>
+                    <option value="3">Any open window</option>
+                    <option value="4">On battery power</option>
+                  </select>
+                </div>
+
+                <div class="setting-line">
+                  <div class="setting-line-text">
+                    <label for="setting-pause-scope" class="setting-label">Window detection scope</label>
+                    <div class="setting-subtext" id="desc-pause-detection">Track windows per screen, from the main monitor, or across all monitors.</div>
+                  </div>
+                  <select id="setting-pause-scope" class="select-control" style="min-width: 220px;">
+                    <option value="individual" selected>Individual screens</option>
+                    <option value="main">Main display</option>
+                    <option value="all">All screens</option>
+                  </select>
+                </div>
+
+                <div id="main-display-hint" class="inline-callout hidden">
+                  <span>Tracking active windows on <strong id="hint-main-display-name">Main Display</strong>.</span>
+                  <button type="button" class="link-btn" id="link-configure-displays">Change in Displays</button>
+                </div>
+
+                <div class="setting-line">
+                  <div class="setting-line-text">
+                    <label for="setting-fps-select" class="setting-label">Frame rate cap</label>
+                    <div class="setting-subtext" id="desc-fps-cap">Applies when encoding Q1-Q4 variants, or live on MPV backends.</div>
+                  </div>
+                  <select id="setting-fps-select" class="select-control" style="min-width: 220px;">
+                    <option value="15">15 FPS (low power)</option>
+                    <option value="24">24 FPS (film cadence)</option>
+                    <option value="30" selected>30 FPS (balanced)</option>
+                    <option value="60">60 FPS (fluid)</option>
+                    <option value="0">Source native rate</option>
+                  </select>
+                </div>
+
+                <div class="setting-line">
+                  <div class="setting-line-text">
+                    <label for="chk-hardware-accel" class="setting-label">Hardware video decoding</label>
+                    <div class="setting-subtext">Offloads decoding to your GPU via VA-API or NVDEC.</div>
                   </div>
                   <label class="switch">
                     <input type="checkbox" id="chk-hardware-accel" checked />
@@ -225,190 +351,107 @@
               </div>
             </div>
 
-            <!-- Card 3: Pausing & Power Triggers -->
-            <div class="settings-card">
-              <div class="settings-card-header">
-                <h3 class="settings-card-title">Pausing & Power Triggers</h3>
-                <p class="settings-card-desc">
-                  Control when animated wallpapers automatically pause playback to preserve battery and gaming frames.
-                </p>
+            <div class="settings-band" id="sec-quality">
+              <div class="band-head">
+                <div class="band-title-row">
+                  <h3 class="band-title">Quality profile &amp; variant cache</h3>
+                  <span class="mono-readout quality-active-readout" id="setting-quality-title">Q5: Native</span>
+                </div>
+                <p class="band-desc" id="setting-quality-desc">Plays untouched original files at native resolution, frame rate, and bitrate.</p>
               </div>
 
-              <div style="display: flex; flex-direction: column; gap: 14px;">
-                <div style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;">
-                  <div>
-                    <div style="font-size: 0.82rem; color: var(--text-secondary);">Pausing Trigger Policy:</div>
-                    <div style="font-size: 0.74rem; color: var(--text-muted); margin-top: 2px;">Monitors focused Wayland surfaces and active window states</div>
-                  </div>
-                  <select id="setting-pause-policy" style="min-width: 170px;">
-                    <option value="0" selected>Never Pause (Always Play)</option>
-                    <option value="1">Fullscreen Game / App</option>
-                    <option value="2">Maximized Window Active</option>
-                    <option value="3">Any Window Active / Covered</option>
-                    <option value="4">Battery Power (Laptops)</option>
-                  </select>
-                </div>
-
-                <div style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;">
-                  <div>
-                    <div style="font-size: 0.82rem; color: var(--text-secondary);">Active Window Detection:</div>
-                    <div style="font-size: 0.74rem; color: var(--text-muted); margin-top: 2px;" id="desc-pause-detection">Base detection on individual screens, the main display, or globally</div>
-                  </div>
-                  <select id="setting-pause-scope" style="min-width: 190px;" title="Select how active window detection is scoped">
-                    <option value="individual" selected>Individual Screens</option>
-                    <option value="main">Main Display</option>
-                    <option value="all">All Screens (Global)</option>
-                  </select>
-                </div>
-
-                <div id="main-display-hint" style="display: none; font-size: 0.76rem; color: #60a5fa; background: rgba(59, 130, 246, 0.08); padding: 8px 12px; border-radius: var(--radius-sm); border: 1px solid rgba(59, 130, 246, 0.22); align-items: center; justify-content: space-between;">
-                  <span>Active window tracking follows <strong id="hint-main-display-name">Main Display</strong>.</span>
-                  <a href="#" id="link-configure-displays" style="color: #93c5fd; text-decoration: underline; margin-left: 8px;">Change in Displays</a>
-                </div>
-
-                <div style="display: flex; flex-direction: column; gap: 10px; padding-top: 10px; border-top: 1px solid var(--border-subtle);">
-                  <div class="setting-row">
-                    <div class="setting-row-text">
-                      <div class="setting-label">Fade to black when inactive or paused</div>
-                      <div class="setting-subtext">Smoothly fades to black when paused, covered, or nothing is playing</div>
-                    </div>
-                    <label class="switch">
-                      <input type="checkbox" id="chk-inactive-black" />
-                      <span class="switch-slider"></span>
-                    </label>
-                  </div>
-
-                  <div class="setting-row">
-                    <div class="setting-row-text">
-                      <div class="setting-label">Fade to blur when inactive or paused</div>
-                      <div class="setting-subtext">Smoothly blurs the wallpaper when paused, covered, or idle</div>
-                    </div>
-                    <label class="switch">
-                      <input type="checkbox" id="chk-inactive-blur" />
-                      <span class="switch-slider"></span>
-                    </label>
-                  </div>
-
-                  <div class="setting-row" id="row-blur-strength" style="display: none; padding-left: 12px; border-left: 2px solid var(--accent);">
-                    <div class="setting-row-text">
-                      <div class="setting-label">Blur strength: <span id="lbl-blur-strength">32px</span></div>
-                      <div class="setting-subtext">Adjust the radius of the blur effect (1 - 64 px)</div>
-                    </div>
-                    <div style="display: flex; align-items: center; gap: 10px;">
-                      <input type="range" id="rng-blur-strength" min="1" max="64" value="32" style="width: 120px;" />
-                    </div>
-                  </div>
-
-                  <div class="setting-row">
-                    <div class="setting-row-text">
-                      <div class="setting-label">Restart animation from beginning on resume</div>
-                      <div class="setting-subtext">Restarts video/animation from 0:00 instead of resuming mid-way</div>
-                    </div>
-                    <label class="switch">
-                      <input type="checkbox" id="chk-restart-on-resume" />
-                      <span class="switch-slider"></span>
-                    </label>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <!-- Card 4: Variant Optimization Actions -->
-            <div class="settings-card">
-              <div class="settings-card-header">
-                <h3 class="settings-card-title">Variant Optimization Actions</h3>
-                <p class="settings-card-desc">
-                  Pre-encode videos into optimized resolution variants (Q1-Q4) for instantaneous zero-wait switching.
-                </p>
+              <div class="quality-stepper" role="radiogroup" aria-label="Target quality profile">
+                <button type="button" class="q-step" role="radio" aria-checked="false" data-quality="1">
+                  <span class="q-code">Q1</span>
+                  <span class="q-res">720p</span>
+                </button>
+                <button type="button" class="q-step" role="radio" aria-checked="false" data-quality="2">
+                  <span class="q-code">Q2</span>
+                  <span class="q-res">1080p</span>
+                </button>
+                <button type="button" class="q-step" role="radio" aria-checked="false" data-quality="3">
+                  <span class="q-code">Q3</span>
+                  <span class="q-res">1440p</span>
+                </button>
+                <button type="button" class="q-step" role="radio" aria-checked="false" data-quality="4">
+                  <span class="q-code">Q4</span>
+                  <span class="q-res">4K</span>
+                </button>
+                <button type="button" class="q-step active" role="radio" aria-checked="true" data-quality="5">
+                  <span class="q-code">Q5</span>
+                  <span class="q-res">Native</span>
+                </button>
               </div>
 
-              <div style="display: flex; gap: 10px; flex-wrap: wrap;">
-                <button class="btn btn-primary" id="btn-compress-active" style="flex: 1; min-width: 180px;">
+              <div class="action-strip">
+                <button type="button" class="btn btn-surface" id="btn-compress-active">
                   <span id="icon-compress-active-slot"></span>
-                  <span>Optimize / Cache Current Variant</span>
+                  <span>Cache Active Variant</span>
                 </button>
-                <button class="btn btn-secondary" id="btn-compress-all" style="flex: 1; min-width: 180px;">
+                <button type="button" class="btn btn-surface" id="btn-compress-all">
                   <span id="icon-compress-all-slot"></span>
-                  <span>Cache All Library Variants</span>
+                  <span>Cache Entire Library</span>
                 </button>
               </div>
 
-              <!-- Caching Progress Bar & Live Status -->
-              <div id="caching-progress-container" style="display: none; margin-top: 14px; background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); padding: 12px 14px;">
-                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-                  <div style="font-size: 0.8rem; font-weight: 600; color: var(--text-primary); display: flex; align-items: center; gap: 8px;">
+              <div id="caching-progress-container" class="progress-panel hidden">
+                <div class="progress-panel-header">
+                  <div class="progress-panel-title">
                     <span id="caching-progress-spinner" class="spin"></span>
-                    <span id="caching-progress-title">Caching Library Variants...</span>
+                    <span id="caching-progress-title">Encoding variants...</span>
                   </div>
-                  <div style="display: flex; align-items: center; gap: 10px;">
-                    <span id="caching-progress-count" style="font-size: 0.75rem; color: var(--text-secondary); font-variant-numeric: tabular-nums;">0 / 0</span>
-                    <button class="btn btn-ghost btn-sm" id="btn-cancel-caching" style="padding: 2px 10px; font-size: 0.72rem; color: var(--text-danger); border: 1px solid rgba(239, 68, 68, 0.3);">Cancel</button>
+                  <div class="progress-panel-actions">
+                    <span id="caching-progress-count" class="mono-readout">0 / 0</span>
+                    <button type="button" class="btn btn-surface btn-cancel-inline" id="btn-cancel-caching">Cancel</button>
                   </div>
                 </div>
-                <div style="height: 6px; background: var(--bg-tertiary); border-radius: 3px; overflow: hidden; position: relative;">
-                  <div id="caching-progress-bar" style="height: 100%; width: 0%; background: var(--accent-gradient, var(--primary)); border-radius: 3px; transition: width 0.3s ease;"></div>
+                <div class="progress-track">
+                  <div id="caching-progress-bar" class="progress-fill"></div>
                 </div>
-                <div id="caching-progress-detail" style="font-size: 0.72rem; color: var(--text-muted); margin-top: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
-                  Initializing multi-threaded encoding workers...
+                <div id="caching-progress-detail" class="progress-detail-text">Preparing transcoding workers...</div>
+              </div>
+
+              <div class="storage-strip">
+                <div>
+                  <div class="setting-label" id="cache-stats-text">Cached variants: calculating...</div>
+                  <div class="setting-subtext">Deleting variants frees disk space. Original source videos stay untouched.</div>
+                </div>
+                <div class="storage-strip-actions">
+                  <button type="button" class="btn btn-surface btn-sm" id="btn-clear-cache">Clear Cache</button>
+                  <button type="button" class="btn btn-surface btn-sm" id="btn-open-folder-settings">
+                    <span id="icon-folder-settings-slot"></span>
+                    <span>Storage Folder</span>
+                  </button>
+                  <button type="button" class="btn btn-surface btn-sm" id="btn-reset-desktop">
+                    <span id="icon-reset-desktop-slot"></span>
+                    <span>Reset Desktop</span>
+                  </button>
                 </div>
               </div>
             </div>
-          </div>
 
-          <!-- Right Column: System & Desktop Integration -->
-          <div class="settings-column">
-            <div class="settings-column-header">
-              <span id="icon-col-system"></span>
-              <span>System & Desktop Integration</span>
-            </div>
-
-            <!-- Card 1: Desktop Application Menu -->
-            <div class="settings-card">
-              <div class="settings-card-header">
-                <div class="settings-card-title-row">
-                  <h3 class="settings-card-title">Desktop Application Menu</h3>
-                  <span class="settings-badge settings-badge-inactive" id="badge-app-menu">
-                    <span class="settings-badge-dot"></span>
-                    <span id="label-app-menu-status">Not in App Menu</span>
-                  </span>
-                </div>
-                <p class="settings-card-desc">
-                  Show Animated Linux in your desktop application launcher (KDE Kickoff, GNOME App Grid, KRunner, Rofi).
-                </p>
+            <div class="settings-band" id="sec-system">
+              <div class="band-head">
+                <h3 class="band-title">Desktop &amp; window integration</h3>
+                <p class="band-desc">Control launcher registration, login startup, and window close actions.</p>
               </div>
 
-              <div class="setting-row">
-                <div class="setting-row-text">
-                  <div class="setting-label">Application Launcher Entry</div>
-                  <div class="setting-subtext" id="text-app-menu-toggle">Show in Menu</div>
+              <div class="settings-group">
+                <div class="setting-line">
+                  <div class="setting-line-text">
+                    <label for="chk-app-menu" class="setting-label">Show in application menu</label>
+                    <div class="setting-subtext" id="text-app-menu-toggle">Adds Animated Linux to Kickoff, KRunner, and desktop launchers.</div>
+                  </div>
+                  <label class="switch">
+                    <input type="checkbox" id="chk-app-menu" />
+                    <span class="switch-slider"></span>
+                  </label>
                 </div>
-                <label class="switch">
-                  <input type="checkbox" id="chk-app-menu" />
-                  <span class="switch-slider"></span>
-                </label>
-              </div>
-            </div>
 
-            <!-- Card 2: System Startup (Autostart) -->
-            <div class="settings-card">
-              <div class="settings-card-header">
-                <div class="settings-card-title-row">
-                  <h3 class="settings-card-title">System Startup</h3>
-                  <span class="settings-badge settings-badge-inactive" id="badge-autostart">
-                    <span class="settings-badge-dot"></span>
-                    <span id="label-autostart-status">Disabled</span>
-                  </span>
-                </div>
-                <p class="settings-card-desc">
-                  Automatically launch Animated Linux in the background when logging into your desktop session.
-                </p>
-              </div>
-
-              <div style="display: flex; flex-direction: column; gap: 10px;">
-                <div class="setting-row">
-                  <div class="setting-row-text">
-                    <div class="setting-label">Launch on System Startup</div>
-                    <div class="setting-subtext">Start Animated Linux automatically on login</div>
+                <div class="setting-line">
+                  <div class="setting-line-text">
+                    <label for="chk-autostart" class="setting-label">Launch at login</label>
+                    <div class="setting-subtext">Starts automatically in the background when your desktop session begins.</div>
                   </div>
                   <label class="switch">
                     <input type="checkbox" id="chk-autostart" />
@@ -416,106 +459,59 @@
                   </label>
                 </div>
 
-                <div class="setting-row" style="padding-top: 10px; border-top: 1px solid var(--border-subtle);">
-                  <div class="setting-row-text">
-                    <div class="setting-label">Start Minimized</div>
-                    <div class="setting-subtext">Launch silently in system tray without opening window</div>
+                <div class="setting-line">
+                  <div class="setting-line-text">
+                    <label for="chk-start-minimized" class="setting-label">Start minimized to tray</label>
+                    <div class="setting-subtext">Restores your wallpaper quietly without opening the main window.</div>
                   </div>
                   <label class="switch">
                     <input type="checkbox" id="chk-start-minimized" />
                     <span class="switch-slider"></span>
                   </label>
                 </div>
-              </div>
-            </div>
 
-            <!-- Card 3: Window Close & Minimize Behavior -->
-            <div class="settings-card">
-              <div class="settings-card-header">
-                <h3 class="settings-card-title">Window Close & Minimize Behavior</h3>
-                <p class="settings-card-desc">
-                  Choose whether closing the window prompts for action, minimizes to system tray, or terminates playback.
-                </p>
-              </div>
-
-              <div style="display: flex; flex-direction: column; gap: 12px;">
-                <select id="setting-close-behavior" style="width: 100%;">
-                  <option value="ask" selected>Ask every time (Show Controls Dialog)</option>
-                  <option value="tray">Minimize to System Tray (Keep wallpaper running)</option>
-                  <option value="minimize">Minimize to Taskbar</option>
-                  <option value="quit">Stop wallpaper, revert desktop, and quit completely</option>
-                </select>
-                <div style="display: flex; justify-content: flex-end;">
-                  <button class="btn btn-secondary" id="btn-reset-close-pref" title="Reset back to default (Ask every time)" style="font-size: 0.8rem; padding: 6px 12px;">
-                    Reset to Default
-                  </button>
+                <div class="setting-line">
+                  <div class="setting-line-text">
+                    <label for="setting-close-behavior" class="setting-label">When closing this window</label>
+                    <div class="setting-subtext">Decide whether closing hides to tray, minimizes, asks, or exits completely.</div>
+                  </div>
+                  <div class="close-pref-group">
+                    <select id="setting-close-behavior" class="select-control" style="min-width: 220px;">
+                      <option value="ask" selected>Ask every time</option>
+                      <option value="tray">Hide to system tray</option>
+                      <option value="minimize">Minimize to taskbar</option>
+                      <option value="quit">Stop wallpaper and quit</option>
+                    </select>
+                    <button type="button" class="btn btn-surface btn-sm" id="btn-reset-close-pref">Reset</button>
+                  </div>
                 </div>
               </div>
             </div>
 
-            <!-- Card 4: Storage & Cache Management -->
-            <div class="settings-card">
-              <div class="settings-card-header">
-                <h3 class="settings-card-title">Storage & Resolution Variants Cache</h3>
-                <p class="settings-card-desc">
-                  Manage stored video files and purge generated resolution variants to reclaim disk space. Original videos are never deleted.
-                </p>
+            <div class="settings-band" id="sec-diagnostics">
+              <div class="band-head">
+                <h3 class="band-title">Diagnostics &amp; engine logs</h3>
+                <p class="band-desc">Inspect live Plasma wallpaper logs or toggle the on-desktop state readout.</p>
               </div>
 
-              <div style="background: var(--bg-surface); padding: 14px 16px; border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); display: flex; flex-direction: column; gap: 12px;">
-                <div>
-                  <div style="font-size: 0.84rem; font-weight: 500; color: var(--text-main);" id="cache-stats-text">Cached Variants: Calculating...</div>
-                  <div style="font-size: 0.75rem; color: var(--text-muted); margin-top: 2px;">Stored in local application data directory.</div>
-                </div>
-                <div style="display: flex; gap: 10px; flex-wrap: wrap;">
-                  <button class="btn btn-secondary" id="btn-clear-cache" title="Delete all generated Q1-Q4 variant files to free disk space" style="flex: 1; min-width: 150px;">
-                    Clear Variants Cache
-                  </button>
-                  <button class="btn btn-secondary" id="btn-open-folder-settings" title="Open wallpapers directory in system file manager" style="flex: 1; min-width: 150px;">
-                    <span id="icon-folder-settings-slot"></span>
-                    <span>Open Storage Folder</span>
-                  </button>
-                  <button class="btn btn-secondary" id="btn-reset-desktop" title="Reset and restore desktop back to your default static wallpaper" style="flex: 1; min-width: 150px;">
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right: 4px;"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
-                    <span>Reset Desktop Wallpaper</span>
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            <!-- Card 5: Debug Window & Diagnostics -->
-            <div class="settings-card">
-              <div class="settings-card-header">
-                <div class="settings-card-title-row">
-                  <h3 class="settings-card-title">Debug Window & Diagnostics</h3>
-                  <span class="settings-badge settings-badge-inactive" id="badge-debug-status">
-                    <span class="settings-badge-dot"></span>
-                    <span id="label-debug-status">Disabled</span>
-                  </span>
-                </div>
-                <p class="settings-card-desc">
-                  Display real-time desktop diagnostics (window occlusion, playback status, battery triggers) or inspect live engine logs.
-                </p>
-              </div>
-
-              <div style="display: flex; flex-direction: column; gap: 12px;">
-                <div class="setting-row">
-                  <div class="setting-row-text">
-                    <div class="setting-label">Desktop Debug Window</div>
-                    <div class="setting-subtext">Show real-time diagnostics overlay directly on desktop</div>
+              <div class="settings-group">
+                <div class="setting-line">
+                  <div class="setting-line-text">
+                    <label for="chk-debug-window" class="setting-label">On-desktop debug overlay</label>
+                    <div class="setting-subtext">Displays live window occlusion and playback flags directly on the desktop.</div>
                   </div>
                   <label class="switch">
                     <input type="checkbox" id="chk-debug-window" />
                     <span class="switch-slider"></span>
                   </label>
                 </div>
+              </div>
 
-                <div style="padding-top: 10px; border-top: 1px solid var(--border-subtle); display: flex; gap: 10px;">
-                  <button class="btn btn-secondary" id="btn-open-debug-modal" style="flex: 1;">
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right: 6px;"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
-                    <span>Inspect Engine Logs & Status</span>
-                  </button>
-                </div>
+              <div class="action-strip">
+                <button type="button" class="btn btn-surface" id="btn-open-debug-modal">
+                  <span id="icon-debug-logs-slot"></span>
+                  <span>Inspect Engine Logs</span>
+                </button>
               </div>
             </div>
           </div>
@@ -523,53 +519,43 @@
       </section>
     </main>
 
-    <!-- Bottom Media Player Controls -->
-    <footer class="player-bar">
-      <!-- Left: Active Wallpaper Card & Import Video Button -->
-      <div class="player-left">
-        <div class="player-info clickable" id="player-info-jump" title="Click to reveal active wallpaper in library" style="cursor: pointer;">
-          <img src="/icons/128x128.png" id="now-playing-thumb" class="player-thumb" alt="Active Wallpaper" />
-          <div class="player-title-wrap">
-            <div class="player-title" id="now-playing-title">No Wallpaper Active</div>
-            <div class="player-sub" id="now-playing-sub">Select a wallpaper to play</div>
+    <footer class="player-dock">
+      <div class="dock-left">
+        <button type="button" class="dock-now-playing" id="player-info-jump" title="Jump to active wallpaper in library" aria-label="Jump to active wallpaper in library">
+          <img src="/icons/128x128.png" width="44" height="32" id="now-playing-thumb" class="dock-thumb" alt="Active wallpaper" />
+          <div class="dock-meta">
+            <div class="dock-title" id="now-playing-title">No Wallpaper Active</div>
+            <div class="dock-sub" id="now-playing-sub">Select a wallpaper to play</div>
           </div>
+        </button>
+      </div>
+
+      <div class="dock-center">
+        <button type="button" class="ctrl-btn play-btn" id="btn-toggle-play" title="Play or pause (Space)" aria-label="Play wallpaper"></button>
+        <button type="button" class="ctrl-btn stop-btn" id="btn-stop-wp" title="Stop and restore desktop" aria-label="Stop wallpaper and restore static desktop"></button>
+      </div>
+
+      <div class="dock-right">
+        <div class="dock-telemetry mono-readout">
+          <span id="player-time-display" title="Video duration">0:00</span>
+          <span class="dock-sep" aria-hidden="true">/</span>
+          <span id="player-quality-pill" class="dock-quality-text" title="Active quality profile">Q5</span>
         </div>
-        <button class="btn btn-primary btn-import-player" id="btn-import">
-          <span id="icon-import-slot"></span>
-          <span>Import Video</span>
-        </button>
-      </div>
-
-      <!-- Center: Centered Play/Pause and Stop Controls -->
-      <div class="player-center">
-        <button class="ctrl-btn play-btn" id="btn-toggle-play" title="Play / Pause">
-          <!-- Injected via JS -->
-        </button>
-        <button class="ctrl-btn stop-btn" id="btn-stop-wp" title="Stop & Restore Static Desktop">
-          <!-- Injected via JS -->
-        </button>
-      </div>
-
-      <!-- Right: Time, Quality Badge, and Video Adjustments Dropdown Popover -->
-      <div class="player-right">
-        <div class="player-time-badge" id="player-time-display" title="Active wallpaper duration">0:00</div>
-        <div class="player-quality-badge" id="player-quality-pill" title="Current quality profile">Q5</div>
 
         <div class="sizing-popover" id="sizing-popover-container">
-          <button class="btn btn-icon btn-popover-trigger" id="btn-sizing-toggle" title="Video adjustments & sizing">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+          <button type="button" class="btn btn-surface btn-popover-trigger" id="btn-sizing-toggle" title="Sizing, pan, speed and quality" aria-label="Video adjustments" aria-expanded="false" aria-controls="sizing-popover-menu">
+            <span id="icon-adjust-slot"></span>
+            <span class="btn-popover-label">Adjust</span>
           </button>
 
-          <!-- Popover Menu -->
-          <div class="sizing-popover-menu hidden" id="sizing-popover-menu">
+          <div class="sizing-popover-menu hidden" id="sizing-popover-menu" role="dialog" aria-label="Video Adjustments">
             <div class="popover-header">
-              <span class="popover-title">Video Adjustments</span>
+              <span class="popover-title">Video adjustments</span>
             </div>
 
-            <!-- Video Sizing -->
             <div class="popover-row">
-              <span class="popover-label">Sizing</span>
-              <select id="select-sizing" class="popover-select" style="min-width: 120px;">
+              <label for="select-sizing" class="popover-label">Sizing</label>
+              <select id="select-sizing" class="select-control popover-select">
                 <option value="2" selected>Fill / Zoom</option>
                 <option value="1">Fit Aspect</option>
                 <option value="0">Stretch</option>
@@ -577,12 +563,11 @@
               </select>
             </div>
 
-            <!-- Pan Position Offsets (X, Y compact) -->
             <div class="popover-row">
-              <span class="popover-label">Pan (X, Y)</span>
+              <span class="popover-label">Pan offset</span>
               <div class="popover-pan-group">
-                <span class="pan-axis-label">X</span>
-                <select id="select-pan-x" class="popover-select-pan">
+                <label for="select-pan-x" class="pan-axis-label">X</label>
+                <select id="select-pan-x" class="select-control popover-select-pan" aria-label="Horizontal pan offset">
                   <option value="-50">-50</option>
                   <option value="-40">-40</option>
                   <option value="-30">-30</option>
@@ -601,8 +586,8 @@
                   <option value="40">+40</option>
                   <option value="50">+50</option>
                 </select>
-                <span class="pan-axis-label">Y</span>
-                <select id="select-pan-y" class="popover-select-pan">
+                <label for="select-pan-y" class="pan-axis-label">Y</label>
+                <select id="select-pan-y" class="select-control popover-select-pan" aria-label="Vertical pan offset">
                   <option value="-50">-50</option>
                   <option value="-40">-40</option>
                   <option value="-30">-30</option>
@@ -621,25 +606,21 @@
                   <option value="40">+40</option>
                   <option value="50">+50</option>
                 </select>
-                <button class="btn btn-icon btn-reset-pan" id="btn-reset-pan" title="Reset Position to Center (0, 0)">
-                  0
-                </button>
+                <button type="button" class="btn btn-surface btn-reset-pan" id="btn-reset-pan" title="Reset pan to center" aria-label="Reset pan to center">0</button>
               </div>
             </div>
 
-            <!-- Quality Profile (1 - 5) -->
             <div class="popover-row">
-              <span class="popover-label">Quality</span>
+              <label for="slider-quality" class="popover-label">Quality</label>
               <div class="popover-quality-group">
-                <input type="range" id="slider-quality" min="1" max="5" value="5" step="1" style="width: 80px;" />
-                <span id="label-quality-val" class="popover-val-badge">Q5</span>
+                <input type="range" id="slider-quality" min="1" max="5" value="5" step="1" style="width: 96px;" />
+                <span id="label-quality-val" class="mono-readout">Q5</span>
               </div>
             </div>
 
-            <!-- Playback Speed -->
             <div class="popover-row">
-              <span class="popover-label">Speed</span>
-              <select id="select-speed" class="popover-select" style="min-width: 90px;">
+              <label for="select-speed" class="popover-label">Speed</label>
+              <select id="select-speed" class="select-control popover-select" style="min-width: 96px;">
                 <option value="0.25">0.25x</option>
                 <option value="0.5">0.5x</option>
                 <option value="0.75">0.75x</option>
@@ -654,201 +635,187 @@
       </div>
     </footer>
 
-    <!-- Close / Minimize Controls Dialog Modal -->
     <div class="modal-overlay hidden" id="modal-close-controls">
       <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="modal-close-title">
         <div class="modal-header">
           <div class="modal-title-group">
-            <div class="modal-header-icon" id="modal-close-icon">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+            <div class="modal-header-icon">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
             </div>
             <div>
               <h3 class="modal-title" id="modal-close-title">Close Animated Linux</h3>
-              <p class="modal-subtitle">Choose how to handle Animated Linux and active playback</p>
+              <p class="modal-subtitle">Choose what happens to your active desktop wallpaper.</p>
             </div>
           </div>
-          <button class="btn btn-icon modal-btn-close" id="btn-close-dialog-cancel" title="Dismiss">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+          <button type="button" class="btn btn-icon modal-btn-close" id="btn-close-dialog-cancel" title="Dismiss" aria-label="Dismiss dialog">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
           </button>
         </div>
 
         <div class="modal-options-list">
-          <!-- Option 1: Minimize to System Tray -->
-          <button class="modal-option-card recommended" id="btn-opt-tray">
+          <button type="button" class="modal-option-card recommended" id="btn-opt-tray">
             <div class="modal-option-icon">
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/><polygon points="10 8 15 10 10 12" fill="currentColor"/></svg>
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/><polygon points="10 8 15 10 10 12" fill="currentColor"/></svg>
             </div>
             <div class="modal-option-text">
-              <div class="modal-option-title">
-                <span>Minimize to System Tray</span>
-                <span class="badge-recommended">Recommended</span>
-              </div>
-              <p class="modal-option-desc">Wallpaper keeps playing smoothly. Accessible anytime from your tray.</p>
+              <div class="modal-option-title">Hide to system tray</div>
+              <p class="modal-option-desc">Keeps your wallpaper running in the background. Reopen from the tray icon anytime.</p>
             </div>
           </button>
 
-          <!-- Option 2: Minimize to Taskbar -->
-          <button class="modal-option-card" id="btn-opt-minimize">
+          <button type="button" class="modal-option-card" id="btn-opt-minimize">
             <div class="modal-option-icon">
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/></svg>
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="5" y1="12" x2="19" y2="12"/></svg>
             </div>
             <div class="modal-option-text">
-              <div class="modal-option-title">Minimize to Taskbar</div>
-              <p class="modal-option-desc">Hides the window to your system taskbar without tray minimize.</p>
+              <div class="modal-option-title">Minimize to taskbar</div>
+              <p class="modal-option-desc">Minimizes the window while keeping playback active.</p>
             </div>
           </button>
 
-          <!-- Option 3: Stop Wallpaper & Quit -->
-          <button class="modal-option-card danger" id="btn-opt-quit">
+          <button type="button" class="modal-option-card danger" id="btn-opt-quit">
             <div class="modal-option-icon">
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>
             </div>
             <div class="modal-option-text">
-              <div class="modal-option-title">Stop Wallpaper & Quit</div>
-              <p class="modal-option-desc">Safely restores default static desktop wallpaper and terminates app.</p>
+              <div class="modal-option-title">Stop wallpaper and quit</div>
+              <p class="modal-option-desc">Restores your static desktop background and exits the process.</p>
             </div>
           </button>
         </div>
 
         <div class="modal-footer">
-          <label class="modal-checkbox-label">
+          <div class="modal-checkbox-label">
             <label class="switch switch-sm">
-              <input type="checkbox" id="chk-remember-close-action" class="modal-checkbox" />
+              <input type="checkbox" id="chk-remember-close-action" />
               <span class="switch-slider"></span>
             </label>
-            <span>Remember my choice (can be changed in Settings)</span>
-          </label>
-          <button class="btn btn-secondary" id="btn-dialog-cancel-footer">Cancel</button>
+            <label for="chk-remember-close-action">Remember this choice</label>
+          </div>
+          <button type="button" class="btn btn-surface" id="btn-dialog-cancel-footer">Cancel</button>
         </div>
       </div>
     </div>
 
-    <!-- In-App Stop Wallpaper Confirmation Modal -->
     <div class="modal-overlay hidden" id="modal-stop-confirm">
-      <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="modal-stop-title" style="max-width: 460px;">
+      <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="modal-stop-title" style="max-width: 440px;">
         <div class="modal-header">
           <div class="modal-title-group">
-            <div class="modal-header-icon" style="background: rgba(245, 158, 11, 0.15); color: #fbbf24;">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/></svg>
+            <div class="modal-header-icon modal-icon-accent">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/></svg>
             </div>
             <div>
-              <h3 class="modal-title" id="modal-stop-title">Stop Animated Wallpaper</h3>
-              <p class="modal-subtitle">Safely restore desktop to static background</p>
+              <h3 class="modal-title" id="modal-stop-title">Stop live wallpaper?</h3>
+              <p class="modal-subtitle">Your desktop will revert to its static background.</p>
             </div>
           </div>
-          <button class="btn btn-icon modal-btn-close" id="btn-cancel-stop-x" title="Dismiss">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+          <button type="button" class="btn btn-icon modal-btn-close" id="btn-cancel-stop-x" title="Dismiss" aria-label="Dismiss dialog">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
           </button>
         </div>
-        <div style="padding: 16px 20px; font-size: 0.84rem; color: var(--text-muted); line-height: 1.5;">
-          Stopping the animated wallpaper terminates playback and safely reverts your desktop back to your default static wallpaper.
+        <div class="modal-body-text">
+          Playback stops across all monitors and restores your previous static wallpaper configuration.
         </div>
-        <div class="modal-footer" style="justify-content: flex-end; gap: 8px;">
-          <button class="btn btn-secondary" id="btn-cancel-stop">Cancel</button>
-          <button class="btn btn-warning-action" id="btn-confirm-stop" style="background: #b45309 !important; border: 1px solid #d97706 !important; color: #ffffff !important; font-weight: 500;">
-            Stop & Revert Desktop
-          </button>
+        <div class="modal-footer modal-footer-end">
+          <button type="button" class="btn btn-surface" id="btn-cancel-stop">Cancel</button>
+          <button type="button" class="btn btn-primary" id="btn-confirm-stop">Stop and restore</button>
         </div>
       </div>
     </div>
 
-    <!-- In-App Delete Confirmation Modal -->
     <div class="modal-overlay hidden" id="modal-delete-confirm">
       <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="modal-delete-title" style="max-width: 440px;">
         <div class="modal-header">
           <div class="modal-title-group">
-            <div class="modal-header-icon" style="background: rgba(220, 38, 38, 0.15); color: #f87171;">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>
+            <div class="modal-header-icon modal-icon-danger">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>
             </div>
             <div>
-              <h3 class="modal-title" id="modal-delete-title">Delete Wallpaper</h3>
-              <p class="modal-subtitle" id="modal-delete-desc">Are you sure you want to remove this wallpaper?</p>
+              <h3 class="modal-title" id="modal-delete-title">Delete wallpaper?</h3>
+              <p class="modal-subtitle" id="modal-delete-desc">Remove this wallpaper from your library?</p>
             </div>
           </div>
-          <button class="btn btn-icon modal-btn-close" id="btn-cancel-delete-x" title="Dismiss">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+          <button type="button" class="btn btn-icon modal-btn-close" id="btn-cancel-delete-x" title="Dismiss" aria-label="Dismiss dialog">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
           </button>
         </div>
-        <div style="padding: 16px 20px 4px 20px; font-size: 0.84rem; color: var(--text-muted); line-height: 1.45;">
-          This will permanently delete the source video file and all cached resolution variants from disk.
+        <div class="modal-body-text">
+          Deletes the copied video file and all cached Q1-Q4 variants from your local library folder.
         </div>
-        <div class="modal-footer" style="justify-content: flex-end; gap: 8px;">
-          <button class="btn btn-secondary" id="btn-cancel-delete">Cancel</button>
-          <button class="btn btn-danger-action" id="btn-confirm-delete" style="background: #991b1b !important; background-color: #991b1b !important; border: 1px solid #dc2626 !important; color: #ffffff !important; font-weight: 500;">
-            Delete Wallpaper
-          </button>
+        <div class="modal-footer modal-footer-end">
+          <button type="button" class="btn btn-surface" id="btn-cancel-delete">Cancel</button>
+          <button type="button" class="btn btn-danger-action" id="btn-confirm-delete">Delete file</button>
         </div>
       </div>
     </div>
 
-    <!-- Batch Import Progress Modal -->
     <div class="modal-overlay hidden" id="modal-batch-import">
-      <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="modal-batch-title" style="max-width: 480px;">
+      <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="modal-batch-title" style="max-width: 460px;">
         <div class="modal-header">
           <div class="modal-title-group">
-            <div class="modal-header-icon" id="modal-batch-icon" style="background: rgba(59, 130, 246, 0.15); color: #60a5fa;"></div>
+            <div class="modal-header-icon modal-icon-accent" id="modal-batch-icon"></div>
             <div>
-              <h3 class="modal-title" id="modal-batch-title">Importing Wallpapers</h3>
+              <h3 class="modal-title" id="modal-batch-title">Importing wallpapers</h3>
               <p class="modal-subtitle" id="modal-batch-status">Scanning media files...</p>
             </div>
           </div>
         </div>
 
-        <div class="batch-import-body" style="padding: 16px 20px 4px 20px;">
-          <div class="batch-progress-info" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; font-size: 0.82rem;">
-            <span id="batch-progress-label" style="color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 320px;">Preparing files...</span>
-            <span id="batch-progress-pct" style="font-weight: 600; color: var(--text-main);">0%</span>
+        <div class="batch-import-body">
+          <div class="batch-progress-info">
+            <span id="batch-progress-label" class="batch-progress-label">Preparing files...</span>
+            <span id="batch-progress-pct" class="mono-readout">0%</span>
           </div>
-
-          <div class="batch-progress-track">
-            <div class="batch-progress-fill" id="batch-progress-fill" style="width: 0%;"></div>
+          <div class="progress-track">
+            <div class="progress-fill" id="batch-progress-fill" style="width: 0%;"></div>
           </div>
-
-          <div class="batch-details" style="margin-top: 12px; display: flex; justify-content: space-between; font-size: 0.78rem; color: var(--text-muted);">
-            <span id="batch-progress-counts">0 / 0</span>
-            <span id="batch-processing-status" style="display: flex; align-items: center; gap: 6px;">
+          <div class="batch-details">
+            <span id="batch-progress-counts" class="mono-readout">0 / 0</span>
+            <span id="batch-processing-status" class="batch-status-inline">
               <span class="batch-import-spinner spin" id="batch-spinner"></span>
               <span id="batch-status-text">Processing</span>
             </span>
           </div>
         </div>
 
-    <!-- Wallpaper Engine Diagnostics Modal -->
-    <div class="modal-overlay hidden" id="modal-debug-diagnostics">
-      <div class="modal-dialog" role="dialog" aria-modal="true" style="max-width: 640px; width: 90%;">
-        <div class="modal-header">
-          <div class="modal-title-group">
-            <div class="modal-header-icon" style="background: rgba(59, 130, 246, 0.15); color: #60a5fa;">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
-            </div>
-            <div>
-              <h3 class="modal-title">Wallpaper Engine Diagnostics</h3>
-              <p class="modal-subtitle">Live playback state, window tracking triggers, and engine logs</p>
-            </div>
-          </div>
-          <button class="btn btn-icon modal-btn-close" id="btn-close-debug-modal-x" title="Dismiss">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
-          </button>
-        </div>
-        <div style="padding: 16px 20px 4px 20px; display: flex; flex-direction: column; gap: 12px;">
-          <div id="debug-diagnostics-summary" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; font-size: 0.8rem;"></div>
-          <div>
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
-              <span style="font-size: 0.8rem; font-weight: 500; color: var(--text-secondary);">Plasma & Engine Logs:</span>
-              <button class="btn btn-ghost btn-sm" id="btn-refresh-debug-logs" style="font-size: 0.72rem; padding: 2px 8px;">Refresh</button>
-            </div>
-            <pre id="debug-logs-output" style="background: var(--bg-surface); color: var(--text-muted); padding: 10px 12px; border-radius: var(--radius-sm); font-family: monospace; font-size: 0.72rem; max-height: 220px; overflow-y: auto; white-space: pre-wrap; word-break: break-all; border: 1px solid var(--border-subtle);"></pre>
-          </div>
-        </div>
-        <div class="modal-footer" style="justify-content: space-between;">
-          <button class="btn btn-secondary" id="btn-copy-debug-logs">Copy Logs</button>
-          <button class="btn btn-primary" id="btn-close-debug-modal">Close</button>
+        <div class="modal-footer modal-footer-end">
+          <button type="button" class="btn btn-primary hidden" id="btn-batch-close">Done</button>
         </div>
       </div>
     </div>
 
-    <!-- Toast Notification Container -->
-    <div class="toast-container" id="toast-container"></div>
+    <div class="modal-overlay hidden" id="modal-debug-diagnostics">
+      <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="modal-debug-title" style="max-width: 660px; width: 92%;">
+        <div class="modal-header">
+          <div class="modal-title-group">
+            <div class="modal-header-icon modal-icon-accent" id="modal-debug-icon"></div>
+            <div>
+              <h3 class="modal-title" id="modal-debug-title">Engine diagnostics</h3>
+              <p class="modal-subtitle">Current backend flags and recent plasmashell journal output.</p>
+            </div>
+          </div>
+          <button type="button" class="btn btn-icon modal-btn-close" id="btn-close-debug-modal-x" title="Dismiss" aria-label="Dismiss diagnostics dialog">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+          </button>
+        </div>
+        <div class="diagnostics-body">
+          <div id="debug-diagnostics-summary" class="diagnostics-summary-grid"></div>
+          <div>
+            <div class="diagnostics-logs-header">
+              <span class="setting-label">Plasma journal (last 60 lines)</span>
+              <button type="button" class="btn btn-surface btn-sm" id="btn-refresh-debug-logs">Refresh</button>
+            </div>
+            <pre id="debug-logs-output" class="diagnostics-logs-pre"></pre>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-surface" id="btn-copy-debug-logs">Copy logs</button>
+          <button type="button" class="btn btn-primary" id="btn-close-debug-modal">Close</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="toast-container" id="toast-container" role="status" aria-live="polite"></div>
 
     <script type="module" src="/src/main.js"></script>
   </body>

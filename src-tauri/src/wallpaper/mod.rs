@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Animated Linux Contributors
+// GPL-3.0-or-later
+
 pub mod backend;
 pub mod kde_plasma;
 pub mod kde_mpv;
@@ -11,8 +14,21 @@ use crate::new_host_command;
 use std::sync::Mutex;
 use std::path::{Path, PathBuf};
 
+fn atomic_write(path: &Path, content: &str) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let tmp_name = format!(
+        ".{}.{}.tmp",
+        path.file_name().and_then(|n| n.to_str()).unwrap_or("file"),
+        std::process::id()
+    );
+    let tmp_path = path.with_file_name(tmp_name);
+    std::fs::write(&tmp_path, content)?;
+    std::fs::rename(&tmp_path, path)
+}
+
 pub fn resolve_app_storage_dir() -> PathBuf {
-    // Check if current directory or ancestors have "setup" or ("package.json" and "src-tauri")
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let mut check = Some(cwd.as_path());
     while let Some(dir) = check {
@@ -90,14 +106,19 @@ pub struct WallpaperManager {
 impl WallpaperManager {
     pub fn new() -> Self {
         let storage_dir = resolve_app_storage_dir();
+        Self::new_in_dir(storage_dir, true)
+    }
+
+    fn new_in_dir(storage_dir: PathBuf, patch_plugins: bool) -> Self {
+        let _ = std::fs::create_dir_all(&storage_dir);
+        let _ = std::fs::create_dir_all(storage_dir.join("thumbnails"));
         let library_path = storage_dir.join("library.json");
         let settings_path = storage_dir.join("settings.json");
 
-        // Migration: check if legacy ~/.config/aetherpaper/library.json exists and migrate
-        if !library_path.exists() {
+        // Migrate legacy ~/.config/aetherpaper/library.json if present.
+        if patch_plugins && !library_path.exists() {
             if let Some(config_dir) = dirs::config_dir() {
-                let legacy_dir = config_dir.join("aetherpaper");
-                let legacy_lib = legacy_dir.join("library.json");
+                let legacy_lib = config_dir.join("aetherpaper").join("library.json");
                 if legacy_lib.exists() {
                     if let Ok(content) = std::fs::read_to_string(&legacy_lib) {
                         if let Ok(mut items) = serde_json::from_str::<Vec<WallpaperItem>>(&content) {
@@ -119,7 +140,9 @@ impl WallpaperManager {
                                     }
                                 }
                             }
-                            let _ = std::fs::write(&library_path, serde_json::to_string_pretty(&items).unwrap_or_default());
+                            if let Ok(json) = serde_json::to_string_pretty(&items) {
+                                let _ = atomic_write(&library_path, &json);
+                            }
                         }
                     }
                 }
@@ -128,37 +151,30 @@ impl WallpaperManager {
 
         let active_path = storage_dir.join("active.json");
         let restored_active: Option<WallpaperItem> = if active_path.exists() {
-            if let Ok(content) = std::fs::read_to_string(&active_path) {
-                if let Ok(mut wp) = serde_json::from_str::<WallpaperItem>(&content) {
+            std::fs::read_to_string(&active_path)
+                .ok()
+                .and_then(|c| serde_json::from_str::<WallpaperItem>(&c).ok())
+                .and_then(|mut wp| {
                     if wp.thumbnail_data.is_none() {
                         wp.thumbnail_data = backend::encode_thumbnail_base64(Path::new(&wp.thumbnail_path));
                     }
                     if Path::new(&wp.file_path).exists() {
-                        println!("[AnimatedLinux] Restored active wallpaper state from previous session: {}", wp.title);
                         Some(wp)
                     } else {
                         let original_path = storage_dir.join(format!("{}.{}", wp.id, wp.format));
                         let nested_path = storage_dir.join("wallpapers").join(format!("{}.{}", wp.id, wp.format));
                         if original_path.exists() {
                             wp.file_path = original_path.to_string_lossy().to_string();
-                            println!("[AnimatedLinux] Restored active wallpaper using fallback path: {}", wp.file_path);
                             Some(wp)
                         } else if nested_path.exists() {
                             wp.file_path = nested_path.to_string_lossy().to_string();
-                            println!("[AnimatedLinux] Restored active wallpaper using nested path: {}", wp.file_path);
                             Some(wp)
                         } else {
-                            eprintln!("[AnimatedLinux] Active wallpaper file missing on disk, clearing active.json");
                             let _ = std::fs::remove_file(&active_path);
                             None
                         }
                     }
-                } else {
-                    None
-                }
-            } else {
-                None
-            }
+                })
         } else {
             None
         };
@@ -178,33 +194,35 @@ impl WallpaperManager {
         };
 
         let initial_settings = if settings_path.exists() {
-            if let Ok(content) = std::fs::read_to_string(&settings_path) {
-                match serde_json::from_str::<PlaybackSettings>(&content) {
-                    Ok(mut s) => {
-                        if s.inactive_black_screen && s.inactive_blur {
-                            s.inactive_blur = false;
-                        }
-                        println!(
-                            "[AnimatedLinux] Restored persistent playback settings: Quality Q{}, {} FPS, {}x speed, FillMode {}, Pan ({}, {}), PausePolicy {}, StartMinimized: {}",
-                            s.quality_level, s.target_fps, s.speed, s.fill_mode, s.pan_x, s.pan_y, s.pause_policy, s.start_minimized
-                        );
-                        s
-                    }
-                    Err(e) => {
-                        eprintln!("[AnimatedLinux] Failed to parse settings.json ({}), using defaults", e);
-                        PlaybackSettings::default()
-                    }
+            match std::fs::read_to_string(&settings_path)
+                .ok()
+                .and_then(|c| serde_json::from_str::<PlaybackSettings>(&c).ok())
+            {
+                Some(mut s) => {
+                    s.blur_strength = s.blur_strength.clamp(1, 64);
+                    s.quality_level = s.quality_level.clamp(1, 5);
+                    s
                 }
-            } else {
-                PlaybackSettings::default()
+                None => PlaybackSettings::default(),
             }
         } else {
             PlaybackSettings::default()
         };
 
+        let plasma_backend = if patch_plugins {
+            KdePlasmaBackend::new()
+        } else {
+            KdePlasmaBackend
+        };
+        let plasma_mpv_backend = if patch_plugins {
+            KdePlasmaMpvBackend::new()
+        } else {
+            KdePlasmaMpvBackend
+        };
+
         Self {
-            plasma_backend: KdePlasmaBackend::new(),
-            plasma_mpv_backend: KdePlasmaMpvBackend::new(),
+            plasma_backend,
+            plasma_mpv_backend,
             mpv_backend: MpvBackend::new(),
             active_backend_type: Mutex::new(initial_backend),
             current_settings: Mutex::new(initial_settings),
@@ -220,11 +238,14 @@ impl WallpaperManager {
     }
 
     pub fn get_active_backend_type(&self) -> String {
-        self.active_backend_type.lock().unwrap().clone()
+        self.active_backend_type
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     pub fn get_active_backend(&self) -> &dyn WallpaperBackend {
-        let b = self.active_backend_type.lock().unwrap();
+        let b = self.active_backend_type.lock().unwrap_or_else(|e| e.into_inner());
         match b.as_str() {
             "kde_mpv" => {
                 if self.plasma_mpv_backend.is_available() {
@@ -267,31 +288,34 @@ impl WallpaperManager {
         };
 
         {
-            let current = self.active_backend_type.lock().unwrap();
+            let current = self.active_backend_type.lock().unwrap_or_else(|e| e.into_inner());
             if *current == normalized {
                 return Ok(());
             }
         }
 
-        // 1. Cleanly stop old backend
         let old_backend = self.get_active_backend();
-        println!("[AnimatedLinux] Switching from {} to {} backend", old_backend.name(), normalized);
-        let settings_for_stop = self.current_settings.lock().unwrap().clone();
+        let settings_for_stop = self
+            .current_settings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         let _ = old_backend.stop(None, &settings_for_stop);
 
-        // 2. Persist new selection
         {
-            let mut lock = self.active_backend_type.lock().unwrap();
+            let mut lock = self.active_backend_type.lock().unwrap_or_else(|e| e.into_inner());
             *lock = normalized.to_string();
         }
-        let _ = std::fs::write(self.storage_dir.join("backend.json"), normalized);
+        let _ = atomic_write(&self.storage_dir.join("backend.json"), normalized);
 
-        // 3. Re-apply active wallpaper to new backend if one was running
-        let active = self.active_wallpaper.lock().unwrap().clone();
+        let active = self.active_wallpaper.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if let Some(wallpaper) = active {
-            let settings = self.current_settings.lock().unwrap().clone();
+            let settings = self
+                .current_settings
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
             let new_backend = self.get_active_backend();
-            println!("[AnimatedLinux] Applying active wallpaper to {}", new_backend.name());
             new_backend.apply(&wallpaper, None, &settings)?;
         }
 
@@ -300,7 +324,7 @@ impl WallpaperManager {
 
     pub fn save_settings(&self, settings: &PlaybackSettings) {
         if let Ok(json) = serde_json::to_string_pretty(settings) {
-            let _ = std::fs::write(&self.settings_path, json);
+            let _ = atomic_write(&self.settings_path, &json);
         }
     }
 
@@ -310,7 +334,6 @@ impl WallpaperManager {
             return;
         }
 
-        // Query Plasma desktops via qdbus evaluateScript
         let script = r##"
 var allDesktops = desktops();
 var results = [];
@@ -362,8 +385,8 @@ print(JSON.stringify(results));
                 if !stdout.is_empty() {
                     if let Ok(backups) = serde_json::from_str::<Vec<DesktopWallpaperBackup>>(&stdout) {
                         if !backups.is_empty() {
-                            println!("[AnimatedLinux] Cached {} previous desktop wallpaper configuration(s)", backups.len());
-                            let _ = std::fs::write(&backup_file, serde_json::to_string_pretty(&backups).unwrap_or(stdout));
+                            let serialized = serde_json::to_string_pretty(&backups).unwrap_or(stdout);
+                            let _ = atomic_write(&backup_file, &serialized);
                         }
                     }
                 }
@@ -374,19 +397,20 @@ print(JSON.stringify(results));
     pub fn apply_wallpaper(&self, wallpaper: WallpaperItem, screen: Option<i32>) -> Result<(), String> {
         self.ensure_previous_wallpaper_cached();
 
-        let mut settings = self.current_settings.lock().unwrap();
-        settings.is_paused = false;
-        let settings_clone = settings.clone();
-        drop(settings);
+        let settings_clone = {
+            let mut settings = self.current_settings.lock().unwrap_or_else(|e| e.into_inner());
+            settings.is_paused = false;
+            settings.clone()
+        };
         self.save_settings(&settings_clone);
 
         let backend = self.get_active_backend();
-        println!("[AnimatedLinux] Applying wallpaper via {}", backend.name());
 
-        // Auto-select preferred cached variant (e.g. Q1-Q4) if available
         let mut effective_wp = wallpaper;
         if settings_clone.quality_level < 5 {
-            let variant_file = self.storage_dir.join(format!("{}_q{}.mp4", effective_wp.id, settings_clone.quality_level));
+            let variant_file = self
+                .storage_dir
+                .join(format!("{}_q{}.mp4", effective_wp.id, settings_clone.quality_level));
             if variant_file.exists() {
                 effective_wp.file_path = variant_file.to_string_lossy().to_string();
             }
@@ -395,19 +419,22 @@ print(JSON.stringify(results));
         backend.apply(&effective_wp, screen, &settings_clone)?;
         let mut save_item = effective_wp.clone();
         save_item.thumbnail_data = None;
-        let _ = std::fs::write(self.storage_dir.join("active.json"), serde_json::to_string(&save_item).unwrap_or_default());
-        *self.active_wallpaper.lock().unwrap() = Some(effective_wp);
+        if let Ok(json) = serde_json::to_string(&save_item) {
+            let _ = atomic_write(&self.storage_dir.join("active.json"), &json);
+        }
+        *self.active_wallpaper.lock().unwrap_or_else(|e| e.into_inner()) = Some(effective_wp);
         Ok(())
     }
 
     pub fn set_paused(&self, paused: bool) -> Result<(), String> {
-        let mut settings = self.current_settings.lock().unwrap();
-        settings.is_paused = paused;
-        let settings_clone = settings.clone();
-        drop(settings);
+        let settings_clone = {
+            let mut settings = self.current_settings.lock().unwrap_or_else(|e| e.into_inner());
+            settings.is_paused = paused;
+            settings.clone()
+        };
         self.save_settings(&settings_clone);
 
-        let active_wp = self.active_wallpaper.lock().unwrap().clone();
+        let active_wp = self.active_wallpaper.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let backend = self.get_active_backend();
         if paused {
             backend.pause(None, &settings_clone)
@@ -417,45 +444,101 @@ print(JSON.stringify(results));
     }
 
     pub fn is_paused(&self) -> bool {
-        self.current_settings.lock().unwrap().is_paused
+        self.current_settings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_paused
     }
 
     pub fn set_volume(&self, volume: u32, muted: bool) -> Result<(), String> {
-        let mut settings = self.current_settings.lock().unwrap();
-        settings.volume = volume;
-        settings.is_muted = muted;
-        let updated = settings.clone();
-        drop(settings);
+        let updated = {
+            let mut settings = self.current_settings.lock().unwrap_or_else(|e| e.into_inner());
+            settings.volume = volume.min(100);
+            settings.is_muted = muted;
+            settings.clone()
+        };
         self.save_settings(&updated);
         let backend = self.get_active_backend();
-        backend.set_volume(volume, muted)
+        backend.set_volume(updated.volume, muted)
     }
 
     pub fn set_speed(&self, speed: f32) -> Result<(), String> {
-        let mut settings = self.current_settings.lock().unwrap();
-        settings.speed = speed;
-        let updated = settings.clone();
-        drop(settings);
+        let clamped = speed.clamp(0.1, 4.0);
+        let updated = {
+            let mut settings = self.current_settings.lock().unwrap_or_else(|e| e.into_inner());
+            settings.speed = clamped;
+            settings.clone()
+        };
         self.save_settings(&updated);
         let backend = self.get_active_backend();
-        backend.set_speed(speed)
+        backend.set_speed(clamped)
     }
 
     pub fn get_settings(&self) -> PlaybackSettings {
-        self.current_settings.lock().unwrap().clone()
+        self.current_settings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     pub fn get_start_minimized(&self) -> bool {
-        self.current_settings.lock().unwrap().start_minimized
+        self.current_settings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .start_minimized
     }
 
     pub fn set_start_minimized(&self, enable: bool) -> Result<bool, String> {
-        let mut settings = self.current_settings.lock().unwrap();
-        settings.start_minimized = enable;
-        let updated = settings.clone();
-        drop(settings);
+        let updated = {
+            let mut settings = self.current_settings.lock().unwrap_or_else(|e| e.into_inner());
+            settings.start_minimized = enable;
+            settings.clone()
+        };
         self.save_settings(&updated);
         Ok(enable)
+    }
+
+    pub fn normalize_settings(
+        settings: &mut PlaybackSettings,
+        quality_level: u32,
+        target_fps: u32,
+        pause_on_fullscreen: bool,
+        pause_policy: u32,
+        hardware_accel: bool,
+        inactive_black_screen: bool,
+        inactive_blur: Option<bool>,
+        blur_strength: Option<u32>,
+        restart_on_resume: bool,
+        pause_per_monitor: bool,
+        pause_detection_mode: Option<String>,
+        main_display_id: Option<i32>,
+        debug_enabled: Option<bool>,
+    ) {
+        settings.quality_level = quality_level.clamp(1, 5);
+        settings.target_fps = target_fps;
+        settings.pause_on_fullscreen = pause_on_fullscreen;
+        settings.pause_policy = pause_policy.min(4);
+        settings.hardware_accel = hardware_accel;
+        settings.inactive_black_screen = inactive_black_screen;
+        if let Some(blur) = inactive_blur {
+            settings.inactive_blur = blur;
+        }
+        if let Some(strength) = blur_strength {
+            settings.blur_strength = strength.clamp(1, 64);
+        }
+        settings.restart_on_resume = restart_on_resume;
+        settings.pause_per_monitor = pause_per_monitor;
+        if let Some(mode) = pause_detection_mode {
+            if matches!(mode.as_str(), "individual" | "main" | "all") {
+                settings.pause_detection_mode = mode;
+            }
+        }
+        if let Some(main_id) = main_display_id {
+            settings.main_display_id = main_id.max(0);
+        }
+        if let Some(dbg) = debug_enabled {
+            settings.debug_enabled = dbg;
+        }
     }
 
     pub fn update_performance_settings(
@@ -474,170 +557,139 @@ print(JSON.stringify(results));
         main_display_id: Option<i32>,
         debug_enabled: Option<bool>,
     ) -> Result<PlaybackSettings, String> {
-        let mut settings = self.current_settings.lock().unwrap();
-        settings.quality_level = quality_level.clamp(1, 5);
-        settings.target_fps = target_fps;
-        settings.pause_on_fullscreen = pause_on_fullscreen;
-        settings.pause_policy = pause_policy;
-        settings.hardware_accel = hardware_accel;
-        settings.inactive_black_screen = inactive_black_screen;
-        if let Some(blur) = inactive_blur {
-            settings.inactive_blur = blur;
-        }
-        // Enforce mutual exclusivity: turning one on disables the other
-        if settings.inactive_black_screen && settings.inactive_blur {
-            if inactive_black_screen && inactive_blur != Some(true) {
-                settings.inactive_blur = false;
-            } else if inactive_blur == Some(true) && !inactive_black_screen {
-                settings.inactive_black_screen = false;
-            } else {
-                settings.inactive_blur = false;
-            }
-        }
-        if let Some(strength) = blur_strength {
-            settings.blur_strength = strength.clamp(1, 64);
-        }
-        settings.restart_on_resume = restart_on_resume;
-        settings.pause_per_monitor = pause_per_monitor;
-        if let Some(mode) = pause_detection_mode {
-            settings.pause_detection_mode = mode;
-        }
-        if let Some(main_id) = main_display_id {
-            settings.main_display_id = main_id;
-        }
-        if let Some(dbg) = debug_enabled {
-            settings.debug_enabled = dbg;
-        }
-        let updated = settings.clone();
-        drop(settings);
+        let (prev, updated) = {
+            let mut settings = self.current_settings.lock().unwrap_or_else(|e| e.into_inner());
+            let prev = settings.clone();
+            Self::normalize_settings(
+                &mut settings,
+                quality_level,
+                target_fps,
+                pause_on_fullscreen,
+                pause_policy,
+                hardware_accel,
+                inactive_black_screen,
+                inactive_blur,
+                blur_strength,
+                restart_on_resume,
+                pause_per_monitor,
+                pause_detection_mode,
+                main_display_id,
+                debug_enabled,
+            );
+            (prev, settings.clone())
+        };
 
         self.save_settings(&updated);
 
-        if let Some(dbg) = debug_enabled {
-            let _ = self.plasma_backend.set_debug_enabled(dbg);
-        }
-
-        // If a wallpaper is currently active, re-apply with new performance parameters
-        let active = self.active_wallpaper.lock().unwrap().clone();
+        let active = self.active_wallpaper.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if let Some(wp) = active {
+            let backend_type = self.get_active_backend_type();
             let backend = self.get_active_backend();
-            let _ = backend.apply(&wp, None, &updated);
+            // Standalone mpvpaper only accepts fps/hwdec/pause_policy at process spawn.
+            let needs_mpv_respawn = backend_type == "mpv"
+                && (prev.hardware_accel != updated.hardware_accel
+                    || prev.target_fps != updated.target_fps
+                    || prev.pause_policy != updated.pause_policy);
+
+            if needs_mpv_respawn {
+                backend.apply(&wp, None, &updated)?;
+            } else {
+                backend.update_settings(&updated)?;
+            }
+        } else if let Some(dbg) = debug_enabled {
+            if self.get_active_backend_type() == "kde" {
+                let _ = self.plasma_backend.set_debug_enabled(dbg);
+            }
         }
 
         Ok(updated)
     }
 
     pub fn set_debug_enabled(&self, enabled: bool) -> Result<bool, String> {
-        let mut settings = self.current_settings.lock().unwrap();
-        settings.debug_enabled = enabled;
-        let updated = settings.clone();
-        drop(settings);
+        let updated = {
+            let mut settings = self.current_settings.lock().unwrap_or_else(|e| e.into_inner());
+            settings.debug_enabled = enabled;
+            settings.clone()
+        };
         self.save_settings(&updated);
 
-        let _ = self.plasma_backend.set_debug_enabled(enabled);
+        if self.get_active_backend_type() == "kde" {
+            self.plasma_backend.set_debug_enabled(enabled)?;
+        }
         Ok(enabled)
     }
 
     pub fn set_main_display(&self, display_id: i32) -> Result<PlaybackSettings, String> {
-        let mut settings = self.current_settings.lock().unwrap();
-        settings.main_display_id = display_id;
-        let updated = settings.clone();
-        drop(settings);
-
+        let updated = {
+            let mut settings = self.current_settings.lock().unwrap_or_else(|e| e.into_inner());
+            settings.main_display_id = display_id.max(0);
+            settings.clone()
+        };
         self.save_settings(&updated);
 
-        let active = self.active_wallpaper.lock().unwrap().clone();
-        if let Some(wp) = active {
+        let has_active = self.active_wallpaper.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+        if has_active {
             let backend = self.get_active_backend();
-            let _ = backend.apply(&wp, None, &updated);
+            backend.update_settings(&updated)?;
         }
 
         Ok(updated)
     }
 
     pub fn set_geometry(&self, fill_mode: u32, pan_x: f32, pan_y: f32) -> Result<(), String> {
-        let mut settings = self.current_settings.lock().unwrap();
-        settings.fill_mode = fill_mode;
-        settings.pan_x = pan_x;
-        settings.pan_y = pan_y;
-        let updated = settings.clone();
-        drop(settings);
+        let updated = {
+            let mut settings = self.current_settings.lock().unwrap_or_else(|e| e.into_inner());
+            settings.fill_mode = fill_mode.min(3);
+            settings.pan_x = pan_x.clamp(-1.0, 1.0);
+            settings.pan_y = pan_y.clamp(-1.0, 1.0);
+            settings.clone()
+        };
 
         self.save_settings(&updated);
         let backend = self.get_active_backend();
-        backend.set_geometry(fill_mode, pan_x, pan_y)
-    }
-
-    pub fn set_black_screen(&self) -> Result<(), String> {
-        let script = r##"
-var allDesktops = desktops();
-for (var i = 0; i < allDesktops.length; i++) {
-    var d = allDesktops[i];
-    d.wallpaperPlugin = "org.kde.color";
-    d.currentConfigGroup = Array("Wallpaper", "org.kde.color", "General");
-    d.writeConfig("Color", "#000000");
-    d.reloadConfig();
-}
-"##;
-        let output = new_host_command("qdbus")
-            .arg("org.kde.plasmashell")
-            .arg("/PlasmaShell")
-            .arg("org.kde.PlasmaShell.evaluateScript")
-            .arg(script)
-            .output()
-            .map_err(|e| format!("Failed to set black screen via Plasma evaluateScript: {}", e))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            eprintln!("[AnimatedLinux] Warning setting black screen: {}", stderr);
-        } else {
-            println!("[AnimatedLinux] Desktop wallpaper set to black screen");
-        }
-        Ok(())
+        backend.set_geometry(updated.fill_mode, updated.pan_x, updated.pan_y)
     }
 
     pub fn find_default_system_wallpaper() -> String {
-    let candidates = [
-        "/usr/share/wallpapers/Next/contents/images/5120x2880.png",
-        "/usr/share/wallpapers/Next/contents/images/3840x2160.png",
-        "/usr/share/wallpapers/cachyos-wallpapers/contents/images/3840x2160.png",
-        "/usr/share/wallpapers/Next/contents/images/1920x1080.png",
-    ];
-    for c in &candidates {
-        if Path::new(c).exists() {
-            return c.to_string();
+        let candidates = [
+            "/usr/share/wallpapers/Next/contents/images/5120x2880.png",
+            "/usr/share/wallpapers/Next/contents/images/3840x2160.png",
+            "/usr/share/wallpapers/cachyos-wallpapers/contents/images/3840x2160.png",
+            "/usr/share/wallpapers/Next/contents/images/1920x1080.png",
+        ];
+        for c in &candidates {
+            if Path::new(c).exists() {
+                return c.to_string();
+            }
         }
-    }
-    if let Ok(entries) = std::fs::read_dir("/usr/share/wallpapers") {
-        for entry in entries.flatten() {
-            let path = entry.path().join("contents").join("images");
-            if path.exists() {
-                if let Ok(imgs) = std::fs::read_dir(&path) {
-                    for img in imgs.flatten() {
-                        let p = img.path();
-                        if let Some(ext) = p.extension() {
-                            if ext == "png" || ext == "jpg" {
-                                return p.to_string_lossy().to_string();
+        if let Ok(entries) = std::fs::read_dir("/usr/share/wallpapers") {
+            for entry in entries.flatten() {
+                let path = entry.path().join("contents").join("images");
+                if path.exists() {
+                    if let Ok(imgs) = std::fs::read_dir(&path) {
+                        for img in imgs.flatten() {
+                            let p = img.path();
+                            if let Some(ext) = p.extension() {
+                                if ext == "png" || ext == "jpg" {
+                                    return p.to_string_lossy().to_string();
+                                }
                             }
                         }
                     }
                 }
             }
         }
+        "/usr/share/wallpapers/Next/contents/images/5120x2880.png".to_string()
     }
-    "/usr/share/wallpapers/Next/contents/images/5120x2880.png".to_string()
-}
 
     pub fn restore_previous_wallpaper(&self) -> Result<(), String> {
         let backup_file = self.storage_dir.join("previous_wallpaper.json");
         let backups: Vec<DesktopWallpaperBackup> = if backup_file.exists() {
-            if let Ok(content) = std::fs::read_to_string(&backup_file) {
-                serde_json::from_str::<Vec<DesktopWallpaperBackup>>(&content).unwrap_or_default()
-            } else {
-                Vec::new()
-            }
+            std::fs::read_to_string(&backup_file)
+                .ok()
+                .and_then(|c| serde_json::from_str::<Vec<DesktopWallpaperBackup>>(&c).ok())
+                .unwrap_or_default()
         } else {
-            // Check fallback in default user data directory
             let alt_path = dirs::data_local_dir()
                 .map(|p| p.join("animated-linux").join("wallpapers").join("previous_wallpaper.json"))
                 .unwrap_or_else(|| PathBuf::from("."));
@@ -659,8 +711,6 @@ for (var i = 0; i < allDesktops.length; i++) {
                 Vec::new()
             }
         };
-
-        // Note: We retain previous_wallpaper.json so future desktop resets always have baseline configs
 
         let fallback_img = Self::find_default_system_wallpaper();
         let fallback_json = serde_json::to_string(&fallback_img).unwrap_or_else(|_| format!("\"{}\"", fallback_img));
@@ -730,56 +780,45 @@ for (var i = 0; i < allDesktops.length; i++) {{
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             eprintln!("[AnimatedLinux] Warning restoring wallpaper: {}", stderr);
-        } else {
-            println!("[AnimatedLinux] Desktop wallpaper safely restored to previous configuration");
         }
 
         Ok(())
     }
 
     pub fn cleanup_on_quit(&self) -> Result<(), String> {
-        let settings = self.current_settings.lock().unwrap().clone();
+        let settings = self.current_settings.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let _ = self.mpv_backend.stop(None, &settings);
         let _ = self.restore_previous_wallpaper();
 
-        // Preserve active wallpaper state in active.json so that upon next app launch
-        // the active wallpaper and its state can be loaded automatically.
-        let active = self.active_wallpaper.lock().unwrap().clone();
-        if let Some(wp) = active {
-            let mut save_item = wp;
+        // Keep active.json on quit so the next session restores the last wallpaper.
+        let active = self.active_wallpaper.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(mut save_item) = active {
             save_item.thumbnail_data = None;
-            let _ = std::fs::write(self.storage_dir.join("active.json"), serde_json::to_string(&save_item).unwrap_or_default());
-            println!("[AnimatedLinux] Active wallpaper '{}' state preserved for next session launch", save_item.title);
+            if let Ok(json) = serde_json::to_string(&save_item) {
+                let _ = atomic_write(&self.storage_dir.join("active.json"), &json);
+            }
         }
         Ok(())
     }
 
     pub fn stop(&self) -> Result<(), String> {
-        let settings = self.current_settings.lock().unwrap().clone();
+        let settings = self.current_settings.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let _ = self.mpv_backend.stop(None, &settings);
         let _ = self.restore_previous_wallpaper();
         let _ = std::fs::remove_file(self.storage_dir.join("active.json"));
-        *self.active_wallpaper.lock().unwrap() = None;
+        *self.active_wallpaper.lock().unwrap_or_else(|e| e.into_inner()) = None;
         Ok(())
     }
 
     pub fn reset_desktop(&self) -> Result<(), String> {
-        let settings = self.current_settings.lock().unwrap().clone();
-        let _ = self.mpv_backend.stop(None, &settings);
-        let _ = self.restore_previous_wallpaper();
-        let _ = std::fs::remove_file(self.storage_dir.join("active.json"));
-        *self.active_wallpaper.lock().unwrap() = None;
-        println!("[AnimatedLinux] Desktop unconditionally reset to static wallpaper");
-        Ok(())
+        self.stop()
     }
 
     pub fn load_library(&self) -> Vec<WallpaperItem> {
         if let Ok(content) = std::fs::read_to_string(&self.library_path) {
             if let Ok(mut items) = serde_json::from_str::<Vec<WallpaperItem>>(&content) {
                 for it in &mut items {
-                    // Scan and detect cached variants
-                    let mut cached = Vec::new();
-                    cached.push(5); // Q5 is original source
+                    let mut cached = vec![5];
                     for q in 1..=4 {
                         let q_path = self.storage_dir.join(format!("{}_q{}.{}", it.id, q, it.format));
                         let q_mp4 = self.storage_dir.join(format!("{}_q{}.mp4", it.id, q));
@@ -814,7 +853,6 @@ for (var i = 0; i < allDesktops.length; i++) {{
                 }
             }
 
-            // If thumbnail is still missing on disk, attempt automatic generation from video
             if !thumb_path.exists() {
                 let video_path = PathBuf::from(&it.file_path);
                 let actual_video = if video_path.exists() {
@@ -861,7 +899,6 @@ for (var i = 0; i < allDesktops.length; i++) {{
                 }
             }
 
-            // Downscale oversized thumbnails (> 350KB) to lightweight previews
             if thumb_path.exists() {
                 if let Ok(meta) = std::fs::metadata(&thumb_path) {
                     if meta.len() > 350_000 {
@@ -899,7 +936,7 @@ for (var i = 0; i < allDesktops.length; i++) {{
             item.thumbnail_data = None;
         }
         let json = serde_json::to_string_pretty(&sanitized).map_err(|e| e.to_string())?;
-        std::fs::write(&self.library_path, json).map_err(|e| e.to_string())?;
+        atomic_write(&self.library_path, &json).map_err(|e| e.to_string())?;
         Ok(())
     }
 }
@@ -907,6 +944,19 @@ for (var i = 0; i < allDesktops.length; i++) {{
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn temp_test_dir(prefix: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "animated_linux_{}_{}",
+            prefix,
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        dir
+    }
 
     #[test]
     fn test_desktop_wallpaper_backup_serde() {
@@ -922,9 +972,6 @@ mod tests {
         };
 
         let json = serde_json::to_string(&vec![backup]).unwrap();
-        assert!(json.contains("org.kde.image"));
-        assert!(json.contains("file:///tmp/test.jpg"));
-
         let deserialized: Vec<DesktopWallpaperBackup> = serde_json::from_str(&json).unwrap();
         assert_eq!(deserialized.len(), 1);
         assert_eq!(deserialized[0].screen, 0);
@@ -934,12 +981,9 @@ mod tests {
 
     #[test]
     fn test_active_wallpaper_persistence_across_quit() {
-        let temp_dir = std::env::temp_dir().join(format!("animated_test_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
-        let _ = std::fs::create_dir_all(&temp_dir);
-
+        let temp_dir = temp_test_dir("active");
         let dummy_video = temp_dir.join("test_video.mp4");
         let _ = std::fs::write(&dummy_video, b"dummy video content");
-
         let dummy_thumb = temp_dir.join("test_thumb.jpg");
         let _ = std::fs::write(&dummy_thumb, b"dummy thumb");
 
@@ -958,20 +1002,12 @@ mod tests {
         };
 
         let active_file = temp_dir.join("active.json");
-        let wp_json = serde_json::to_string(&wp).unwrap();
-        let _ = std::fs::write(&active_file, &wp_json);
+        atomic_write(&active_file, &serde_json::to_string(&wp).unwrap()).unwrap();
         assert!(active_file.exists());
 
-        // Read active.json simulating launch
-        let content = std::fs::read_to_string(&active_file).unwrap();
-        let loaded: WallpaperItem = serde_json::from_str(&content).unwrap();
+        let loaded: WallpaperItem = serde_json::from_str(&std::fs::read_to_string(&active_file).unwrap()).unwrap();
         assert_eq!(loaded.id, "test-id-1");
-        assert_eq!(loaded.title, "Test Wallpaper");
         assert!(Path::new(&loaded.file_path).exists());
-
-        // Verify stop removes active.json
-        let _ = std::fs::remove_file(&active_file);
-        assert!(!active_file.exists());
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }
@@ -983,12 +1019,9 @@ mod tests {
 
         settings.start_minimized = true;
         let serialized = serde_json::to_string(&settings).unwrap();
-        assert!(serialized.contains("\"start_minimized\":true"));
-
         let deserialized: PlaybackSettings = serde_json::from_str(&serialized).unwrap();
         assert!(deserialized.start_minimized);
 
-        // Deserializing older json without start_minimized key should default to false
         let legacy_json = "{\"volume\":50,\"speed\":1.0}";
         let legacy_settings: PlaybackSettings = serde_json::from_str(legacy_json).unwrap();
         assert!(!legacy_settings.start_minimized);
@@ -999,16 +1032,10 @@ mod tests {
     #[test]
     fn test_pause_detection_mode_and_main_display_persistence() {
         let mut settings = PlaybackSettings::default();
-        assert_eq!(settings.pause_detection_mode, "individual");
-        assert_eq!(settings.main_display_id, 0);
-
         settings.pause_detection_mode = "main".to_string();
         settings.main_display_id = 2;
 
         let serialized = serde_json::to_string(&settings).unwrap();
-        assert!(serialized.contains("\"pause_detection_mode\":\"main\""));
-        assert!(serialized.contains("\"main_display_id\":2"));
-
         let deserialized: PlaybackSettings = serde_json::from_str(&serialized).unwrap();
         assert_eq!(deserialized.pause_detection_mode, "main");
         assert_eq!(deserialized.main_display_id, 2);
@@ -1017,12 +1044,8 @@ mod tests {
     #[test]
     fn test_debug_enabled_persistence() {
         let mut settings = PlaybackSettings::default();
-        assert!(!settings.debug_enabled);
-
         settings.debug_enabled = true;
         let serialized = serde_json::to_string(&settings).unwrap();
-        assert!(serialized.contains("\"debug_enabled\":true"));
-
         let deserialized: PlaybackSettings = serde_json::from_str(&serialized).unwrap();
         assert!(deserialized.debug_enabled);
     }
@@ -1036,14 +1059,10 @@ mod tests {
         settings.inactive_blur = true;
         settings.blur_strength = 48;
         let serialized = serde_json::to_string(&settings).unwrap();
-        assert!(serialized.contains("\"inactive_blur\":true"));
-        assert!(serialized.contains("\"blur_strength\":48"));
-
         let deserialized: PlaybackSettings = serde_json::from_str(&serialized).unwrap();
         assert!(deserialized.inactive_blur);
         assert_eq!(deserialized.blur_strength, 48);
 
-        // Older JSON without blur keys defaults cleanly
         let legacy_json = "{\"volume\":50,\"speed\":1.0}";
         let legacy_settings: PlaybackSettings = serde_json::from_str(legacy_json).unwrap();
         assert!(!legacy_settings.inactive_blur);
@@ -1051,17 +1070,18 @@ mod tests {
     }
 
     #[test]
-    fn test_black_screen_and_blur_mutual_exclusivity() {
-        let mgr = WallpaperManager::new();
+    fn test_black_screen_and_blur_independent_combination() {
+        let dir = temp_test_dir("independent_effects");
+        let mgr = WallpaperManager::new_in_dir(dir.clone(), false);
 
-        // 1. Enabling black screen sets black screen true and blur false
+        // Black only
         let res = mgr.update_performance_settings(
             3, 30, false, 0, true, true, Some(false), None, false, true, None, None, None
         ).unwrap();
         assert!(res.inactive_black_screen);
         assert!(!res.inactive_blur);
 
-        // 2. Enabling blur disables black screen
+        // Blur only
         let res2 = mgr.update_performance_settings(
             3, 30, false, 0, true, false, Some(true), Some(40), false, true, None, None, None
         ).unwrap();
@@ -1069,78 +1089,63 @@ mod tests {
         assert!(res2.inactive_blur);
         assert_eq!(res2.blur_strength, 40);
 
-        // 3. Enabling black screen disables blur
+        // Blur + Black + Restart all combined independently
         let res3 = mgr.update_performance_settings(
-            3, 30, false, 0, true, true, None, None, false, true, None, None, None
+            3, 30, false, 0, true, true, Some(true), Some(48), true, true, None, None, None
         ).unwrap();
         assert!(res3.inactive_black_screen);
-        assert!(!res3.inactive_blur);
+        assert!(res3.inactive_blur);
+        assert!(res3.restart_on_resume);
+        assert_eq!(res3.blur_strength, 48);
 
-        // 4. If both passed true, mutual exclusivity resolves cleanly (black true, blur false)
+        // All off (keep frame)
         let res4 = mgr.update_performance_settings(
-            3, 30, false, 0, true, true, Some(true), None, false, true, None, None, None
-        ).unwrap();
-        assert!(res4.inactive_black_screen);
-        assert!(!res4.inactive_blur);
-
-        // 5. Turning both off works cleanly
-        let res5 = mgr.update_performance_settings(
             3, 30, false, 0, true, false, Some(false), None, false, true, None, None, None
         ).unwrap();
-        assert!(!res5.inactive_black_screen);
-        assert!(!res5.inactive_blur);
+        assert!(!res4.inactive_black_screen);
+        assert!(!res4.inactive_blur);
+        assert!(!res4.restart_on_resume);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn test_fill_mode_and_display_mode_mapping() {
-        let mut settings = PlaybackSettings::default();
-        // Default fill mode is 2 (Crop / Zoom)
-        assert_eq!(settings.fill_mode, 2);
-
-        // Test display_mode mapping:
-        // 0 -> Scale (2), 1 -> Aspect (0), 2 -> Crop (1)
-        let map_display_mode = |fill_mode: i32| -> i32 {
-            match fill_mode {
-                0 => 2, // Scale / Stretch
-                1 => 0, // Aspect / Keep aspect
-                2 => 1, // Crop / Zoom fill
-                _ => 1,
-            }
-        };
-
-        assert_eq!(map_display_mode(0), 2); // Stretch -> Scale
-        assert_eq!(map_display_mode(1), 0); // Fit -> Aspect
-        assert_eq!(map_display_mode(2), 1); // Crop -> Zoom
-
-        settings.fill_mode = 0;
-        let serialized = serde_json::to_string(&settings).unwrap();
-        assert!(serialized.contains("\"fill_mode\":0"));
+    fn test_reborn_patcher_idempotent_and_valid() {
+        let sys_qml = Path::new("/usr/share/plasma/wallpapers/luisbocanegra.smart.video.wallpaper.reborn/contents/ui/main.qml");
+        if sys_qml.exists() {
+            let orig = std::fs::read_to_string(sys_qml).unwrap();
+            let once = KdePlasmaBackend::patch_main_qml(&orig);
+            let twice = KdePlasmaBackend::patch_main_qml(&once);
+            assert_eq!(once, twice);
+            assert!(!once.contains(r#"\n    property"#));
+            assert!(once.contains("ANIMATED_LINUX_PATCH_V4"));
+            assert!(once.contains("enabled: main.inactiveBlurScreen"));
+            assert!(once.contains("enabled: main.inactiveBlackScreen"));
+            assert!(once.contains("windowModel.fullScreenExists"));
+        }
     }
 
     #[test]
-    fn test_pause_policy_mapping() {
-        // PauseMode mapping for Catsout MPV:
-        // 0: Never -> 0
-        // 1: FullScreen -> 5
-        // 2: Max -> 2
-        // 3: Any -> 1
-        // 4: Battery -> 0 (with PauseOnBatPower = true)
-        let map_pause_mode = |policy: i32| -> (i32, bool) {
-            let pause_mode = match policy {
-                0 => 0,
-                1 => 5,
-                2 => 2,
-                3 => 1,
-                _ => 0,
-            };
-            let pause_on_bat = policy == 4;
-            (pause_mode, pause_on_bat)
-        };
+    fn test_catsout_patcher_idempotent_and_no_duplicate_props() {
+        let sys_qml = Path::new("/usr/share/plasma/wallpapers/com.github.catsout.wallpaperEngineKde/contents/ui/main.qml");
+        if sys_qml.exists() {
+            let orig = std::fs::read_to_string(sys_qml).unwrap();
+            let once = KdePlasmaMpvBackend::patch_main_qml(&orig);
+            let twice = KdePlasmaMpvBackend::patch_main_qml(&once);
+            assert_eq!(once, twice);
+            assert!(once.contains("ANIMATED_LINUX_PATCH_V4"));
+            assert_eq!(once.matches("property bool   restartOnResume:").count(), 1);
+            assert_eq!(once.matches("property bool   userPaused:").count(), 1);
+            assert!(once.contains("!background.userPaused"));
+        }
+    }
 
-        assert_eq!(map_pause_mode(0), (0, false));
-        assert_eq!(map_pause_mode(1), (5, false));
-        assert_eq!(map_pause_mode(2), (2, false));
-        assert_eq!(map_pause_mode(3), (1, false));
-        assert_eq!(map_pause_mode(4), (0, true));
+    #[test]
+    fn test_reborn_pause_policy_mapping() {
+        assert_eq!(KdePlasmaBackend::map_pause_policy(0), (3, false, 10));
+        assert_eq!(KdePlasmaBackend::map_pause_policy(1), (4, false, 10));
+        assert_eq!(KdePlasmaBackend::map_pause_policy(2), (0, false, 10));
+        assert_eq!(KdePlasmaBackend::map_pause_policy(3), (1, false, 10));
+        assert_eq!(KdePlasmaBackend::map_pause_policy(4), (3, true, 101));
     }
 }

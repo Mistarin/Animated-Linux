@@ -88,9 +88,8 @@ impl WallpaperBackend for MpvBackend {
     }
 
     fn apply(&self, wallpaper: &WallpaperItem, screen: Option<i32>, settings: &PlaybackSettings) -> Result<(), String> {
-        let mut proc_lock = self.process.lock().unwrap();
+        let mut proc_lock = self.process.lock().unwrap_or_else(|e| e.into_inner());
 
-        // Kill existing mpv/mpvpaper if running
         if let Some(mut child) = proc_lock.take() {
             let _ = child.kill();
             let _ = child.wait();
@@ -335,18 +334,36 @@ impl WallpaperBackend for MpvBackend {
         Ok(())
     }
 
+    fn update_settings(&self, settings: &PlaybackSettings) -> Result<(), String> {
+        let _ = self.set_volume(settings.volume, settings.is_muted);
+        let _ = self.set_speed(settings.speed);
+        if settings.is_paused {
+            let vid = if settings.inactive_black_screen && !settings.inactive_blur {
+                "no"
+            } else {
+                "auto"
+            };
+            let _ = Self::send_ipc_command(&format!(r#"{{"command": ["set_property", "vid", "{}"]}}"#, vid));
+            if settings.restart_on_resume {
+                let _ = Self::send_ipc_command(r#"{"command": ["seek", 0, "absolute"]}"#);
+            }
+        }
+        Ok(())
+    }
+
     fn pause(&self, _screen: Option<i32>, settings: &PlaybackSettings) -> Result<(), String> {
         let _ = Self::send_ipc_command(r#"{"command": ["set_property", "pause", true]}"#);
-        if settings.inactive_black_screen {
+        if settings.restart_on_resume {
+            let _ = Self::send_ipc_command(r#"{"command": ["seek", 0, "absolute"]}"#);
+        }
+        if settings.inactive_black_screen && !settings.inactive_blur {
             let _ = Self::send_ipc_command(r#"{"command": ["set_property", "vid", "no"]}"#);
         }
         Ok(())
     }
 
     fn resume(&self, _screen: Option<i32>, settings: &PlaybackSettings, _wallpaper: Option<&WallpaperItem>) -> Result<(), String> {
-        if settings.inactive_black_screen {
-            let _ = Self::send_ipc_command(r#"{"command": ["set_property", "vid", "auto"]}"#);
-        }
+        let _ = Self::send_ipc_command(r#"{"command": ["set_property", "vid", "auto"]}"#);
         if settings.restart_on_resume {
             let _ = Self::send_ipc_command(r#"{"command": ["seek", 0, "absolute"]}"#);
         }
@@ -380,7 +397,7 @@ impl WallpaperBackend for MpvBackend {
     }
 
     fn stop(&self, _screen: Option<i32>, _settings: &PlaybackSettings) -> Result<(), String> {
-        let mut proc_lock = self.process.lock().unwrap();
+        let mut proc_lock = self.process.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(mut child) = proc_lock.take() {
             let _ = child.kill();
             let _ = child.wait();

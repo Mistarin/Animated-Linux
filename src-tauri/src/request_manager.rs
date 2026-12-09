@@ -1,25 +1,28 @@
 // Copyright (C) 2026 Animated Linux Contributors
-//
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
-//
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU General Public License for more details.
-//
-// You should have received a copy of the GNU General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// GPL-3.0-or-later
 
-use crate::wallpaper::backend::WallpaperItem;
+use crate::wallpaper::backend::{PlaybackSettings, WallpaperItem};
 use crate::wallpaper::WallpaperManager;
 use std::sync::Arc;
 use tauri::AppHandle;
 use tokio::sync::{mpsc, oneshot};
 
-/// Represents an asynchronous action request in the application queue.
+pub struct PerformanceSettingsUpdate {
+    pub quality_level: u32,
+    pub target_fps: u32,
+    pub pause_on_fullscreen: bool,
+    pub pause_policy: u32,
+    pub hardware_accel: bool,
+    pub inactive_black_screen: bool,
+    pub inactive_blur: Option<bool>,
+    pub blur_strength: Option<u32>,
+    pub restart_on_resume: bool,
+    pub pause_per_monitor: bool,
+    pub pause_detection_mode: Option<String>,
+    pub main_display_id: Option<i32>,
+    pub debug_enabled: Option<bool>,
+}
+
 pub enum ActionRequest {
     ApplyWallpaper {
         wallpaper: WallpaperItem,
@@ -45,6 +48,18 @@ pub enum ActionRequest {
         pan_y: f32,
         responder: oneshot::Sender<Result<(), String>>,
     },
+    UpdatePerformanceSettings {
+        update: PerformanceSettingsUpdate,
+        responder: oneshot::Sender<Result<PlaybackSettings, String>>,
+    },
+    SetDebugEnabled {
+        enabled: bool,
+        responder: oneshot::Sender<Result<bool, String>>,
+    },
+    SetMainDisplay {
+        display_id: i32,
+        responder: oneshot::Sender<Result<PlaybackSettings, String>>,
+    },
     SwitchBackend {
         backend: String,
         responder: oneshot::Sender<Result<(), String>>,
@@ -55,8 +70,8 @@ pub enum ActionRequest {
     },
 }
 
-/// Central Request Manager that sequences all D-Bus and wallpaper backend actions
-/// through a FIFO actor queue to prevent race conditions and guarantee safe shutdowns.
+/// Serializes all D-Bus and wallpaper backend mutations onto a single dedicated
+/// OS thread so blocking qdbus calls never race or starve Tokio worker threads.
 #[derive(Clone)]
 pub struct RequestManager {
     sender: mpsc::Sender<ActionRequest>,
@@ -66,55 +81,106 @@ impl RequestManager {
     pub fn new(wallpaper_mgr: Arc<WallpaperManager>) -> Self {
         let (sender, mut receiver) = mpsc::channel::<ActionRequest>(128);
 
-        tauri::async_runtime::spawn(async move {
-            println!("[AnimatedLinux] RequestManager action worker loop initialized");
-            while let Some(request) = receiver.recv().await {
-                match request {
-                    ActionRequest::ApplyWallpaper { wallpaper, screen, responder } => {
-                        let res = wallpaper_mgr.apply_wallpaper(wallpaper, screen);
-                        let _ = responder.send(res);
-                    }
-                    ActionRequest::StopWallpaper { responder } => {
-                        let res = wallpaper_mgr.stop();
-                        let _ = responder.send(res);
-                    }
-                    ActionRequest::ResetDesktop { responder } => {
-                        let res = wallpaper_mgr.reset_desktop();
-                        let _ = responder.send(res);
-                    }
-                    ActionRequest::SetPlaybackState { is_paused, volume, is_muted, speed, responder } => {
-                        let mut res = wallpaper_mgr.set_paused(is_paused);
-                        if res.is_ok() {
-                            res = wallpaper_mgr.set_volume(volume, is_muted);
-                        }
-                        if res.is_ok() {
-                            res = wallpaper_mgr.set_speed(speed);
-                        }
-                        let _ = responder.send(res);
-                    }
-                    ActionRequest::SetGeometry { fill_mode, pan_x, pan_y, responder } => {
-                        let res = wallpaper_mgr.set_geometry(fill_mode, pan_x, pan_y);
-                        let _ = responder.send(res);
-                    }
-                    ActionRequest::SwitchBackend { backend, responder } => {
-                        let res = wallpaper_mgr.switch_backend(&backend);
-                        let _ = responder.send(res);
-                    }
-                    ActionRequest::SafeQuit { app_handle, responder } => {
-                        println!("[AnimatedLinux] Executing safe quit sequence: stopping wallpaper backend and restoring static desktop...");
-                        let stop_res = wallpaper_mgr.cleanup_on_quit();
-                        if let Err(ref e) = stop_res {
-                            eprintln!("[AnimatedLinux] Warning during stop on quit: {}", e);
-                        }
-                        let _ = responder.send(stop_res);
+        std::thread::Builder::new()
+            .name("wallpaper-request-actor".to_string())
+            .spawn(move || {
+                let mut pending_next: Option<ActionRequest> = None;
 
-                        println!("[AnimatedLinux] Desktop background restored. Exiting application gracefully.");
-                        app_handle.exit(0);
-                        break;
+                loop {
+                    let request = match pending_next.take() {
+                        Some(req) => req,
+                        None => match receiver.blocking_recv() {
+                            Some(req) => req,
+                            None => break,
+                        },
+                    };
+
+                    match request {
+                        ActionRequest::ApplyWallpaper { wallpaper, screen, responder } => {
+                            let res = wallpaper_mgr.apply_wallpaper(wallpaper, screen);
+                            let _ = responder.send(res);
+                        }
+                        ActionRequest::StopWallpaper { responder } => {
+                            let res = wallpaper_mgr.stop();
+                            let _ = responder.send(res);
+                        }
+                        ActionRequest::ResetDesktop { responder } => {
+                            let res = wallpaper_mgr.reset_desktop();
+                            let _ = responder.send(res);
+                        }
+                        ActionRequest::SetPlaybackState { is_paused, volume, is_muted, speed, responder } => {
+                            let mut res = wallpaper_mgr.set_paused(is_paused);
+                            if res.is_ok() {
+                                res = wallpaper_mgr.set_volume(volume, is_muted);
+                            }
+                            if res.is_ok() {
+                                res = wallpaper_mgr.set_speed(speed);
+                            }
+                            let _ = responder.send(res);
+                        }
+                        ActionRequest::SetGeometry { fill_mode, pan_x, pan_y, responder } => {
+                            let res = wallpaper_mgr.set_geometry(fill_mode, pan_x, pan_y);
+                            let _ = responder.send(res);
+                        }
+                        ActionRequest::UpdatePerformanceSettings { mut update, responder } => {
+                            // Coalesce burst slider/toggle updates so only the latest state hits D-Bus.
+                            let mut responders = vec![responder];
+                            while let Ok(next_req) = receiver.try_recv() {
+                                match next_req {
+                                    ActionRequest::UpdatePerformanceSettings { update: newer, responder: r } => {
+                                        update = newer;
+                                        responders.push(r);
+                                    }
+                                    other => {
+                                        pending_next = Some(other);
+                                        break;
+                                    }
+                                }
+                            }
+                            let res = wallpaper_mgr.update_performance_settings(
+                                update.quality_level,
+                                update.target_fps,
+                                update.pause_on_fullscreen,
+                                update.pause_policy,
+                                update.hardware_accel,
+                                update.inactive_black_screen,
+                                update.inactive_blur,
+                                update.blur_strength,
+                                update.restart_on_resume,
+                                update.pause_per_monitor,
+                                update.pause_detection_mode,
+                                update.main_display_id,
+                                update.debug_enabled,
+                            );
+                            for r in responders {
+                                let _ = r.send(res.clone());
+                            }
+                        }
+                        ActionRequest::SetDebugEnabled { enabled, responder } => {
+                            let res = wallpaper_mgr.set_debug_enabled(enabled);
+                            let _ = responder.send(res);
+                        }
+                        ActionRequest::SetMainDisplay { display_id, responder } => {
+                            let res = wallpaper_mgr.set_main_display(display_id);
+                            let _ = responder.send(res);
+                        }
+                        ActionRequest::SwitchBackend { backend, responder } => {
+                            let res = wallpaper_mgr.switch_backend(&backend);
+                            let _ = responder.send(res);
+                        }
+                        ActionRequest::SafeQuit { app_handle, responder } => {
+                            let stop_res = wallpaper_mgr.cleanup_on_quit();
+                            if let Err(ref e) = stop_res {
+                                eprintln!("[AnimatedLinux] Warning during stop on quit: {}", e);
+                            }
+                            let _ = responder.send(stop_res);
+                            app_handle.exit(0);
+                            break;
+                        }
                     }
                 }
-            }
-        });
+            })
+            .expect("failed to spawn wallpaper request actor thread");
 
         Self { sender }
     }
@@ -162,6 +228,39 @@ impl RequestManager {
             .await
             .map_err(|e| format!("Failed to enqueue SetGeometry request: {}", e))?;
         receiver.await.map_err(|e| format!("Failed to receive SetGeometry response: {}", e))?
+    }
+
+    pub async fn update_performance_settings(&self, update: PerformanceSettingsUpdate) -> Result<PlaybackSettings, String> {
+        let (responder, receiver) = oneshot::channel();
+        self.sender
+            .send(ActionRequest::UpdatePerformanceSettings { update, responder })
+            .await
+            .map_err(|e| format!("Failed to enqueue UpdatePerformanceSettings request: {}", e))?;
+        receiver
+            .await
+            .map_err(|e| format!("Failed to receive UpdatePerformanceSettings response: {}", e))?
+    }
+
+    pub async fn set_debug_enabled(&self, enabled: bool) -> Result<bool, String> {
+        let (responder, receiver) = oneshot::channel();
+        self.sender
+            .send(ActionRequest::SetDebugEnabled { enabled, responder })
+            .await
+            .map_err(|e| format!("Failed to enqueue SetDebugEnabled request: {}", e))?;
+        receiver
+            .await
+            .map_err(|e| format!("Failed to receive SetDebugEnabled response: {}", e))?
+    }
+
+    pub async fn set_main_display(&self, display_id: i32) -> Result<PlaybackSettings, String> {
+        let (responder, receiver) = oneshot::channel();
+        self.sender
+            .send(ActionRequest::SetMainDisplay { display_id, responder })
+            .await
+            .map_err(|e| format!("Failed to enqueue SetMainDisplay request: {}", e))?;
+        receiver
+            .await
+            .map_err(|e| format!("Failed to receive SetMainDisplay response: {}", e))?
     }
 
     pub async fn switch_backend(&self, backend: String) -> Result<(), String> {

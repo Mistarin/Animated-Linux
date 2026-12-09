@@ -90,6 +90,6 @@ impl SteamManager {
     }
 
     pub fn get_status(&self) -> SteamStatus {
-        self.status.lock().unwrap().clone()
+        self.status.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 }

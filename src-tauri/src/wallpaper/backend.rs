@@ -156,6 +156,10 @@ pub trait WallpaperBackend: Send + Sync {
     fn name(&self) -> &'static str;
     fn is_available(&self) -> bool;
     fn apply(&self, wallpaper: &WallpaperItem, screen: Option<i32>, settings: &PlaybackSettings) -> Result<(), String>;
+    fn update_settings(&self, settings: &PlaybackSettings) -> Result<(), String> {
+        let _ = settings;
+        Ok(())
+    }
     fn pause(&self, screen: Option<i32>, settings: &PlaybackSettings) -> Result<(), String>;
     fn resume(&self, screen: Option<i32>, settings: &PlaybackSettings, wallpaper: Option<&WallpaperItem>) -> Result<(), String>;
     fn set_volume(&self, volume: u32, muted: bool) -> Result<(), String>;

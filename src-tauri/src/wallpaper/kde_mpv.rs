@@ -606,20 +606,7 @@ impl KdePlasmaMpvBackend {
     }
 
     fn run_plasma_script(script: &str) -> Result<String, String> {
-        let output = new_host_command("qdbus")
-            .arg("org.kde.plasmashell")
-            .arg("/PlasmaShell")
-            .arg("org.kde.PlasmaShell.evaluateScript")
-            .arg(script)
-            .output()
-            .map_err(|e| format!("Failed to execute qdbus: {}", e))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(format!("Plasma D-Bus script error: {}", stderr));
-        }
-
-        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+        super::plasma_dbus::evaluate_script(script)
     }
 
     fn map_pause_policy(policy: u32) -> (i32, bool) {
@@ -649,14 +636,7 @@ impl WallpaperBackend for KdePlasmaMpvBackend {
     }
 
     fn is_available(&self) -> bool {
-        let plasma_ok = new_host_command("qdbus")
-            .arg("org.kde.plasmashell")
-            .arg("/PlasmaShell")
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false);
-
-        if !plasma_ok {
+        if !super::plasma_dbus::is_plasma_available() {
             return false;
         }
 

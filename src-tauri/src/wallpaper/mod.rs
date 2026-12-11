@@ -5,6 +5,7 @@ pub mod backend;
 pub mod kde_plasma;
 pub mod kde_mpv;
 pub mod mpv_engine;
+pub mod plasma_dbus;
 
 use backend::{DesktopWallpaperBackup, PlaybackSettings, WallpaperBackend, WallpaperItem};
 use kde_plasma::KdePlasmaBackend;
@@ -373,21 +374,12 @@ for (var i = 0; i < allDesktops.length; i++) {
 print(JSON.stringify(results));
 "##;
 
-        if let Ok(output) = new_host_command("qdbus")
-            .arg("org.kde.plasmashell")
-            .arg("/PlasmaShell")
-            .arg("org.kde.PlasmaShell.evaluateScript")
-            .arg(script)
-            .output()
-        {
-            if output.status.success() {
-                let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                if !stdout.is_empty() {
-                    if let Ok(backups) = serde_json::from_str::<Vec<DesktopWallpaperBackup>>(&stdout) {
-                        if !backups.is_empty() {
-                            let serialized = serde_json::to_string_pretty(&backups).unwrap_or(stdout);
-                            let _ = atomic_write(&backup_file, &serialized);
-                        }
+        if let Ok(stdout) = plasma_dbus::evaluate_script(script) {
+            if !stdout.is_empty() {
+                if let Ok(backups) = serde_json::from_str::<Vec<DesktopWallpaperBackup>>(&stdout) {
+                    if !backups.is_empty() {
+                        let serialized = serde_json::to_string_pretty(&backups).unwrap_or(stdout);
+                        let _ = atomic_write(&backup_file, &serialized);
                     }
                 }
             }
@@ -769,17 +761,8 @@ for (var i = 0; i < allDesktops.length; i++) {{
             fallback_json = fallback_json
         );
 
-        let output = new_host_command("qdbus")
-            .arg("org.kde.plasmashell")
-            .arg("/PlasmaShell")
-            .arg("org.kde.PlasmaShell.evaluateScript")
-            .arg(&script)
-            .output()
-            .map_err(|e| format!("Failed to run Plasma evaluateScript: {}", e))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            eprintln!("[AnimatedLinux] Warning restoring wallpaper: {}", stderr);
+        if let Err(err) = plasma_dbus::evaluate_script(&script) {
+            eprintln!("[AnimatedLinux] Warning restoring wallpaper: {}", err);
         }
 
         Ok(())
@@ -1111,17 +1094,54 @@ mod tests {
 
     #[test]
     fn test_reborn_patcher_idempotent_and_valid() {
-        let sys_qml = Path::new("/usr/share/plasma/wallpapers/luisbocanegra.smart.video.wallpaper.reborn/contents/ui/main.qml");
+        let base = Path::new("/usr/share/plasma/wallpapers/luisbocanegra.smart.video.wallpaper.reborn/contents");
+        let sys_qml = base.join("ui/main.qml");
         if sys_qml.exists() {
-            let orig = std::fs::read_to_string(sys_qml).unwrap();
+            let orig = std::fs::read_to_string(&sys_qml).unwrap();
             let once = KdePlasmaBackend::patch_main_qml(&orig);
             let twice = KdePlasmaBackend::patch_main_qml(&once);
             assert_eq!(once, twice);
             assert!(!once.contains(r#"\n    property"#));
-            assert!(once.contains("ANIMATED_LINUX_PATCH_V4"));
+            assert!(once.contains("ANIMATED_LINUX_PATCH_V5"));
+            assert!(once.contains("import QtQuick.Effects"));
+            assert!(once.contains("MultiEffect {"));
             assert!(once.contains("enabled: main.inactiveBlurScreen"));
             assert!(once.contains("enabled: main.inactiveBlackScreen"));
             assert!(once.contains("windowModel.fullScreenExists"));
+            assert!(once.contains("wakeRecoveryTimer"));
+        }
+
+        let sys_tasks = base.join("ui/TasksModel.qml");
+        if sys_tasks.exists() {
+            let orig = std::fs::read_to_string(&sys_tasks).unwrap();
+            let once = KdePlasmaBackend::patch_tasks_model_qml(&orig);
+            let twice = KdePlasmaBackend::patch_tasks_model_qml(&once);
+            assert_eq!(once, twice);
+            assert!(once.contains("ANIMATED_LINUX_PATCH_V5"));
+            assert!(once.contains("fullScreenExists"));
+            assert!(once.contains("parsedMainRect"));
+        }
+
+        let sys_vp = base.join("ui/VideoPlayer.qml");
+        if sys_vp.exists() {
+            let orig = std::fs::read_to_string(&sys_vp).unwrap();
+            let once = KdePlasmaBackend::patch_video_player_qml(&orig);
+            let twice = KdePlasmaBackend::patch_video_player_qml(&once);
+            assert_eq!(once, twice);
+            assert!(once.contains("ANIMATED_LINUX_PATCH_V5"));
+            assert!(once.contains("property real panX: 0.0"));
+            assert!(once.contains("fillBlurLoader"));
+        }
+
+        let sys_fp = base.join("ui/FadePlayer.qml");
+        if sys_fp.exists() {
+            let orig = std::fs::read_to_string(&sys_fp).unwrap();
+            let once = KdePlasmaBackend::patch_fade_player_qml(&orig);
+            let twice = KdePlasmaBackend::patch_fade_player_qml(&once);
+            assert_eq!(once, twice);
+            assert!(once.contains("ANIMATED_LINUX_PATCH_V5"));
+            assert!(once.contains("if (root.crossfadeDuration === 0)"));
+            assert!(once.contains("panX: root.panX"));
         }
     }
 

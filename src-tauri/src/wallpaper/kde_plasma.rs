@@ -2,11 +2,12 @@
 // GPL-3.0-or-later
 
 use super::backend::{PlaybackSettings, WallpaperBackend, WallpaperItem};
+use super::plasma_dbus;
 use crate::new_host_command;
 use std::path::Path;
 
 const REBORN_PLUGIN_ID: &str = "luisbocanegra.smart.video.wallpaper.reborn";
-const PATCH_MARKER: &str = "// ANIMATED_LINUX_PATCH_V4";
+const PATCH_MARKER: &str = "// ANIMATED_LINUX_PATCH_V5";
 
 pub struct KdePlasmaBackend;
 
@@ -37,8 +38,10 @@ impl KdePlasmaBackend {
         let main_xml = local_dir.join("contents/config/main.xml");
         let main_qml = local_dir.join("contents/ui/main.qml");
         let tasks_qml = local_dir.join("contents/ui/TasksModel.qml");
+        let video_player_qml = local_dir.join("contents/ui/VideoPlayer.qml");
+        let fade_player_qml = local_dir.join("contents/ui/FadePlayer.qml");
 
-        // Self-heal from upstream system files if the local copy is unpatched or corrupted.
+        // Self-heal from upstream system files if the local copy is unpatched, outdated, or corrupted.
         if sys_dir.exists() {
             let needs_reset = std::fs::read_to_string(&main_qml)
                 .map(|c| !c.contains(PATCH_MARKER) || c.contains(r#"\n    property"#))
@@ -48,6 +51,8 @@ impl KdePlasmaBackend {
                     "contents/config/main.xml",
                     "contents/ui/main.qml",
                     "contents/ui/TasksModel.qml",
+                    "contents/ui/VideoPlayer.qml",
+                    "contents/ui/FadePlayer.qml",
                 ] {
                     let src = sys_dir.join(rel);
                     let dst = local_dir.join(rel);
@@ -78,6 +83,26 @@ impl KdePlasmaBackend {
                 let patched = Self::patch_tasks_model_qml(&qml);
                 if patched != qml {
                     let _ = std::fs::write(&tasks_qml, patched);
+                    changed = true;
+                }
+            }
+        }
+
+        if video_player_qml.exists() {
+            if let Ok(qml) = std::fs::read_to_string(&video_player_qml) {
+                let patched = Self::patch_video_player_qml(&qml);
+                if patched != qml {
+                    let _ = std::fs::write(&video_player_qml, patched);
+                    changed = true;
+                }
+            }
+        }
+
+        if fade_player_qml.exists() {
+            if let Ok(qml) = std::fs::read_to_string(&fade_player_qml) {
+                let patched = Self::patch_fade_player_qml(&qml);
+                if patched != qml {
+                    let _ = std::fs::write(&fade_player_qml, patched);
                     changed = true;
                 }
             }
@@ -121,6 +146,26 @@ impl KdePlasmaBackend {
                 "ConfigRevision",
                 "    <entry name=\"ConfigRevision\" type=\"Int\">\n      <label>Monotonic config sync revision</label>\n      <default>0</default>\n    </entry>\n",
             ),
+            (
+                "PanX",
+                "    <entry name=\"PanX\" type=\"Double\">\n      <label>Horizontal video pan offset</label>\n      <default>0.0</default>\n    </entry>\n",
+            ),
+            (
+                "PanY",
+                "    <entry name=\"PanY\" type=\"Double\">\n      <label>Vertical video pan offset</label>\n      <default>0.0</default>\n    </entry>\n",
+            ),
+            (
+                "PauseDetectionMode",
+                "    <entry name=\"PauseDetectionMode\" type=\"String\">\n      <label>Window pause detection scope (individual, main, all)</label>\n      <default>individual</default>\n    </entry>\n",
+            ),
+            (
+                "MainDisplayId",
+                "    <entry name=\"MainDisplayId\" type=\"Int\">\n      <label>Main display index for window tracking</label>\n      <default>0</default>\n    </entry>\n",
+            ),
+            (
+                "MainScreenGeometry",
+                "    <entry name=\"MainScreenGeometry\" type=\"String\">\n      <label>Main display screen geometry x,y,w,h</label>\n      <default></default>\n    </entry>\n",
+            ),
         ];
 
         for (name, block) in entries {
@@ -133,15 +178,46 @@ impl KdePlasmaBackend {
     }
 
     pub(crate) fn patch_tasks_model_qml(qml: &str) -> String {
-        if qml.contains("fullScreenExists") {
+        if qml.contains(PATCH_MARKER) {
             return qml.to_string();
         }
         let mut out = qml.to_string();
+
         out = out.replacen(
-            "property bool maximizedExists: false",
-            "property bool maximizedExists: false\n    property bool fullScreenExists: false",
+            "    property bool maximizedExists: false",
+            concat!(
+                "    // ANIMATED_LINUX_PATCH_V5\n",
+                "    property bool maximizedExists: false\n",
+                "    property bool fullScreenExists: false\n",
+                "    property string pauseDetectionMode: main.pauseDetectionMode\n",
+                "    property string mainScreenGeometry: main.mainScreenGeometry\n",
+                "    property var parsedMainRect: {\n",
+                "        if (!mainScreenGeometry || mainScreenGeometry.length === 0) return null;\n",
+                "        const parts = mainScreenGeometry.split(\",\");\n",
+                "        if (parts.length !== 4) return null;\n",
+                "        const x = parseFloat(parts[0]);\n",
+                "        const y = parseFloat(parts[1]);\n",
+                "        const w = parseFloat(parts[2]);\n",
+                "        const h = parseFloat(parts[3]);\n",
+                "        if (isNaN(x) || isNaN(y) || isNaN(w) || isNaN(h) || w <= 0 || h <= 0) return null;\n",
+                "        return Qt.rect(x, y, w, h);\n",
+                "    }\n",
+                "    onPauseDetectionModeChanged: Qt.callLater(() => root.updateWindowsinfo())\n",
+                "    onMainScreenGeometryChanged: Qt.callLater(() => root.updateWindowsinfo())"
+            ),
             1,
         );
+
+        out = out.replacen(
+            "        screenGeometry: root.screenGeometry\n        filterByVirtualDesktop: true\n        filterByScreen: activeScreenOnly",
+            concat!(
+                "        screenGeometry: (root.pauseDetectionMode === \"main\" && root.parsedMainRect !== null) ? root.parsedMainRect : root.screenGeometry\n",
+                "        filterByVirtualDesktop: true\n",
+                "        filterByScreen: root.pauseDetectionMode === \"individual\" || (root.pauseDetectionMode === \"main\" && root.parsedMainRect !== null)"
+            ),
+            1,
+        );
+
         out = out.replacen(
             "let maximizedCount = 0;",
             "let maximizedCount = 0;\n        let fullScreenCount = 0;",
@@ -160,11 +236,170 @@ impl KdePlasmaBackend {
         out
     }
 
+    pub(crate) fn patch_video_player_qml(qml: &str) -> String {
+        if qml.contains(PATCH_MARKER) {
+            return qml.to_string();
+        }
+        let mut out = qml.to_string();
+
+        out = out.replacen(
+            "    property real playbackRate",
+            "    // ANIMATED_LINUX_PATCH_V5\n    property real playbackRate\n    property real panX: 0.0\n    property real panY: 0.0",
+            1,
+        );
+
+        out = out.replacen(
+            "    VideoOutput {\n        id: videoOutput\n        fillMode: VideoOutput.PreserveAspectCrop\n        anchors.fill: parent\n    }",
+            concat!(
+                "    VideoOutput {\n",
+                "        id: videoOutput\n",
+                "        fillMode: VideoOutput.PreserveAspectCrop\n",
+                "        anchors.fill: parent\n",
+                "        transform: Translate {\n",
+                "            x: root.width * root.panX\n",
+                "            y: root.height * root.panY\n",
+                "        }\n",
+                "    }"
+            ),
+            1,
+        );
+
+        // Defer offscreen fill-blur ShaderEffectSource/FastBlur allocation until FillBlur is actually enabled.
+        let fill_blur_target = concat!(
+            "    ShaderEffectSource {\n",
+            "        id: videoBlur\n",
+            "        width: parent.width * root.fitScale + (root.fillBlurRadius * 2)\n",
+            "        height: parent.height * root.fitScale + (root.fillBlurRadius * 2)\n",
+            "        sourceItem: root.showFillBlur ? videoOutput : null\n",
+            "        live: true\n",
+            "        anchors.centerIn: parent\n",
+            "        clip: true\n",
+            "        visible: false\n",
+            "    }\n\n",
+            "    FastBlur {\n",
+            "        id: fillBlur\n",
+            "        source: videoBlur\n",
+            "        radius: root.fillBlurRadius\n",
+            "        visible: root.showFillBlur && videoBlur.sourceItem\n",
+            "        anchors.fill: videoBlur\n",
+            "        anchors.centerIn: parent\n",
+            "        z: -1\n",
+            "    }"
+        );
+        let fill_blur_replacement = concat!(
+            "    Loader {\n",
+            "        id: fillBlurLoader\n",
+            "        active: root.showFillBlur\n",
+            "        anchors.centerIn: parent\n",
+            "        z: -1\n",
+            "        sourceComponent: Item {\n",
+            "            width: root.width * root.fitScale + (root.fillBlurRadius * 2)\n",
+            "            height: root.height * root.fitScale + (root.fillBlurRadius * 2)\n",
+            "            ShaderEffectSource {\n",
+            "                id: videoBlur\n",
+            "                anchors.fill: parent\n",
+            "                sourceItem: videoOutput\n",
+            "                live: true\n",
+            "                clip: true\n",
+            "                visible: false\n",
+            "            }\n",
+            "            FastBlur {\n",
+            "                source: videoBlur\n",
+            "                radius: root.fillBlurRadius\n",
+            "                anchors.fill: parent\n",
+            "            }\n",
+            "        }\n",
+            "    }"
+        );
+        out = out.replacen(fill_blur_target, fill_blur_replacement, 1);
+
+        out
+    }
+
+    pub(crate) fn patch_fade_player_qml(qml: &str) -> String {
+        if qml.contains(PATCH_MARKER) {
+            return qml.to_string();
+        }
+        let mut out = qml.to_string();
+
+        out = out.replacen(
+            "    property real playbackRate: 1",
+            "    // ANIMATED_LINUX_PATCH_V5\n    property real playbackRate: 1\n    property real panX: 0.0\n    property real panY: 0.0",
+            1,
+        );
+
+        // Immediately release previous FFmpeg decoder when crossfadeDuration === 0 so switching never leaks FDs/VRAM.
+        let next_target = concat!(
+            "        if (primaryPlayer) {\n",
+            "            videoPlayer2.playerSource = root.currentSource;\n",
+            "            videoPlayer2.play();\n",
+            "            root.primaryPlayer = false;\n",
+            "            videoPlayer1.opacity = 0;\n",
+            "        } else {\n",
+            "            videoPlayer1.playerSource = root.currentSource;\n",
+            "            videoPlayer1.play();\n",
+            "            root.primaryPlayer = true;\n",
+            "            videoPlayer1.opacity = 1;\n",
+            "        }"
+        );
+        let next_replacement = concat!(
+            "        if (primaryPlayer) {\n",
+            "            videoPlayer2.playerSource = root.currentSource;\n",
+            "            videoPlayer2.play();\n",
+            "            root.primaryPlayer = false;\n",
+            "            videoPlayer1.opacity = 0;\n",
+            "            if (root.crossfadeDuration === 0) {\n",
+            "                videoPlayer1.stop();\n",
+            "                videoPlayer1.playerSource = Utils.createVideo(\"\");\n",
+            "            }\n",
+            "        } else {\n",
+            "            videoPlayer1.playerSource = root.currentSource;\n",
+            "            videoPlayer1.play();\n",
+            "            root.primaryPlayer = true;\n",
+            "            videoPlayer1.opacity = 1;\n",
+            "            if (root.crossfadeDuration === 0) {\n",
+            "                videoPlayer2.stop();\n",
+            "                videoPlayer2.playerSource = Utils.createVideo(\"\");\n",
+            "            }\n",
+            "        }"
+        );
+        out = out.replacen(next_target, next_replacement, 1);
+
+        // Wire panX/panY to both players.
+        out = out.replace(
+            "        fillMode: root.fillMode\n",
+            "        fillMode: root.fillMode\n        panX: root.panX\n        panY: root.panY\n",
+        );
+
+        // Skip per-frame lastVideoPosition binding churn when neither resumeLastVideo nor crossfade is active.
+        out = out.replacen(
+            "        onPositionChanged: {\n            if (!root.primaryPlayer) {\n                return;\n            }\n            if (!root.restoreLastPosition) {\n                root.lastVideoPosition = position;\n            }",
+            "        onPositionChanged: {\n            if (!root.primaryPlayer || (!root.resumeLastVideo && !root.crossfadeEnabled)) {\n                return;\n            }\n            if (root.resumeLastVideo && !root.restoreLastPosition) {\n                root.lastVideoPosition = position;\n            }",
+            1,
+        );
+        out = out.replacen(
+            "        onPositionChanged: {\n            if (root.primaryPlayer) {\n                return;\n            }\n            root.lastVideoPosition = position;",
+            "        onPositionChanged: {\n            if (root.primaryPlayer || (!root.resumeLastVideo && !root.crossfadeEnabled)) {\n                return;\n            }\n            if (root.resumeLastVideo) {\n                root.lastVideoPosition = position;\n            }",
+            1,
+        );
+
+        out
+    }
+
     pub(crate) fn patch_main_qml(qml: &str) -> String {
         if qml.contains(PATCH_MARKER) {
             return qml.to_string();
         }
         let mut out = qml.to_string();
+
+        // Add native Qt6 QtQuick.Effects import for MultiEffect.
+        if !out.contains("import QtQuick.Effects") {
+            out = out.replacen(
+                "import Qt5Compat.GraphicalEffects",
+                "import QtQuick.Effects",
+                1,
+            );
+        }
 
         let should_play_target = "        let play = false;\n        switch (main.configuration.PauseMode) {\n        case Enum.PauseMode.MaximizedOrFullScreen:\n            play = !windowModel.maximizedExists;\n            break;\n        case Enum.PauseMode.ActiveWindowPresent:\n            play = !windowModel.activeExists;\n            break;\n        case Enum.PauseMode.WindowVisible:\n            play = !windowModel.visibleExists;\n            break;\n        case Enum.PauseMode.Never:\n            play = true;\n        }\n        return play;";
         let should_play_replacement = "        if (main.userPaused) {\n            return false;\n        }\n        let play = false;\n        switch (main.configuration.PauseMode) {\n        case Enum.PauseMode.MaximizedOrFullScreen:\n            play = !windowModel.maximizedExists;\n            break;\n        case Enum.PauseMode.ActiveWindowPresent:\n            play = !windowModel.activeExists;\n            break;\n        case Enum.PauseMode.WindowVisible:\n            play = !windowModel.visibleExists;\n            break;\n        case Enum.PauseMode.Never:\n            play = true;\n            break;\n        case 4:\n            play = !windowModel.fullScreenExists;\n            break;\n        }\n        return play;";
@@ -176,13 +411,17 @@ impl KdePlasmaBackend {
 
         let props_target = "    property bool debugEnabled: main.configuration.DebugEnabled";
         let props_replacement = concat!(
-            "    // ANIMATED_LINUX_PATCH_V4\n",
+            "    // ANIMATED_LINUX_PATCH_V5\n",
             "    property bool debugEnabled: false\n",
             "    property bool inactiveBlackScreen: false\n",
             "    property bool inactiveBlurScreen: false\n",
             "    property int blurRadiusVal: 32\n",
             "    property bool restartOnResume: false\n",
             "    property bool userPaused: false\n",
+            "    property real panX: 0.0\n",
+            "    property real panY: 0.0\n",
+            "    property string pauseDetectionMode: \"individual\"\n",
+            "    property string mainScreenGeometry: \"\"\n",
             "    property int configRevision: main.configuration.ConfigRevision || 0\n\n",
             "    function readBoolCfg(val) {\n",
             "        return val === true || val === \"true\" || val === 1 || val === \"1\";\n",
@@ -199,6 +438,17 @@ impl KdePlasmaBackend {
             "        main.blurRadiusVal = (!isNaN(parsedRadius) && parsedRadius > 0) ? Math.min(64, Math.max(1, parsedRadius)) : 32;\n",
             "        main.restartOnResume = readBoolCfg(main.configuration.RestartOnResume);\n",
             "        main.userPaused = readBoolCfg(main.configuration.UserPaused);\n",
+            "        const px = parseFloat(main.configuration.PanX);\n",
+            "        const py = parseFloat(main.configuration.PanY);\n",
+            "        main.panX = isNaN(px) ? 0.0 : Math.max(-1.0, Math.min(1.0, px));\n",
+            "        main.panY = isNaN(py) ? 0.0 : Math.max(-1.0, Math.min(1.0, py));\n",
+            "        const detMode = main.configuration.PauseDetectionMode;\n",
+            "        if (detMode === \"individual\" || detMode === \"main\" || detMode === \"all\") {\n",
+            "            main.pauseDetectionMode = detMode;\n",
+            "        } else {\n",
+            "            main.pauseDetectionMode = readBoolCfg(main.configuration.CheckWindowsActiveScreen) ? \"individual\" : \"all\";\n",
+            "        }\n",
+            "        main.mainScreenGeometry = main.configuration.MainScreenGeometry ? String(main.configuration.MainScreenGeometry) : \"\";\n",
             "    }\n\n",
             "    onConfigRevisionChanged: syncAnimatedLinuxConfig()\n\n",
             "    Connections {\n",
@@ -218,16 +468,27 @@ impl KdePlasmaBackend {
         );
         out = out.replacen(props_target, props_replacement, 1);
 
+        // Pass panX / panY into FadePlayer.
+        out = out.replacen(
+            "            fillMode: main.configuration.FillMode",
+            "            fillMode: main.configuration.FillMode\n            panX: main.panX\n            panY: main.panY",
+            1,
+        );
+
+        // Replace Qt5 FastBlur with native Qt6 MultiEffect (hardware mipmap downsampling) + sibling blackOverlay.
         let blur_target = "    FastBlur {\n        id: mainBlur\n        source: background\n        radius: main.showBlur ? main.configuration.BlurRadius : 0\n        visible: radius !== 0\n        anchors.fill: background\n        Behavior on radius {\n            NumberAnimation {\n                duration: main.blurAnimationDuration\n            }\n        }\n    }";
         let blur_replacement = concat!(
-            "    FastBlur {\n",
+            "    MultiEffect {\n",
             "        id: mainBlur\n",
             "        source: background\n",
-            "        radius: (main.inactiveBlurScreen && main.showBlur) ? main.blurRadiusVal : 0\n",
-            "        visible: main.inactiveBlurScreen && (main.showBlur || radius > 0.001)\n",
             "        anchors.fill: background\n",
+            "        autoPaddingEnabled: false\n",
+            "        blurEnabled: true\n",
+            "        blurMax: 64\n",
+            "        blur: (main.inactiveBlurScreen && main.showBlur) ? (main.blurRadiusVal / 64.0) : 0.0\n",
+            "        visible: main.inactiveBlurScreen && (main.showBlur || blur > 0.001)\n",
             "        z: 998\n",
-            "        Behavior on radius {\n",
+            "        Behavior on blur {\n",
             "            enabled: main.inactiveBlurScreen\n",
             "            NumberAnimation {\n",
             "                duration: main.blurAnimationDuration\n",
@@ -256,6 +517,16 @@ impl KdePlasmaBackend {
             "        function onRestartOnResumeChanged() {\n",
             "            if (!main.playing && main.restartOnResume) {\n",
             "                try { player.player.position = 0; } catch(e) {}\n",
+            "            }\n",
+            "        }\n",
+            "        function onScreenIsOffChanged() {\n",
+            "            if (!main.screenIsOff && main.playing) {\n",
+            "                wakeRecoveryTimer.restart();\n",
+            "            }\n",
+            "        }\n",
+            "        function onScreenLockedChanged() {\n",
+            "            if (!main.screenLocked && main.playing) {\n",
+            "                wakeRecoveryTimer.restart();\n",
             "            }\n",
             "        }\n",
             "    }"
@@ -301,8 +572,42 @@ impl KdePlasmaBackend {
         out = out.replacen(urls_target, urls_replacement, 1);
 
         let start_timer_anchor = "    Timer {\n        id: startTimer";
-        let prime_timer_inject = "    Timer {\n        id: primePauseTimer\n        interval: 450\n        repeat: false\n        onTriggered: {\n            if (!main.playing) {\n                player.pause();\n                if (main.restartOnResume) {\n                    try { player.player.position = 0; } catch(e) {}\n                }\n            }\n        }\n    }\n\n    Timer {\n        id: startTimer";
+        let prime_timer_inject = concat!(
+            "    Timer {\n",
+            "        id: primePauseTimer\n",
+            "        interval: 450\n",
+            "        repeat: false\n",
+            "        onTriggered: {\n",
+            "            if (!main.playing) {\n",
+            "                player.pause();\n",
+            "                if (main.restartOnResume) {\n",
+            "                    try { player.player.position = 0; } catch(e) {}\n",
+            "                }\n",
+            "            }\n",
+            "        }\n",
+            "    }\n\n",
+            "    // Recover QtMultimedia decode pipeline if DPMS or sleep drops the GPU context.\n",
+            "    Timer {\n",
+            "        id: wakeRecoveryTimer\n",
+            "        interval: 350\n",
+            "        repeat: false\n",
+            "        onTriggered: {\n",
+            "            if (main.playing && main.videosConfig.length > 0 && !player.player.playing) {\n",
+            "                player.stop();\n",
+            "                player.play();\n",
+            "            }\n",
+            "        }\n",
+            "    }\n\n",
+            "    Timer {\n        id: startTimer"
+        );
         out = out.replacen(start_timer_anchor, prime_timer_inject, 1);
+
+        // Skip redundant config writes on plasmashell shutdown when resumeLastVideo is disabled.
+        out = out.replacen(
+            "    function save() {\n        // Save last video and position to resume from it on next login/lock",
+            "    function save() {\n        if (!main.resumeLastVideo) return;\n        // Save last video and position to resume from it on next login/lock",
+            1,
+        );
 
         out
     }
@@ -322,20 +627,7 @@ impl KdePlasmaBackend {
     }
 
     fn run_plasma_script(script: &str) -> Result<String, String> {
-        let output = new_host_command("qdbus")
-            .arg("org.kde.plasmashell")
-            .arg("/PlasmaShell")
-            .arg("org.kde.PlasmaShell.evaluateScript")
-            .arg(script)
-            .output()
-            .map_err(|e| format!("Failed to execute qdbus: {}", e))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(format!("Plasma D-Bus script error: {}", stderr));
-        }
-
-        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+        plasma_dbus::evaluate_script(script)
     }
 
     pub(crate) fn map_pause_policy(policy: u32) -> (i32, bool, i32) {
@@ -376,14 +668,7 @@ impl WallpaperBackend for KdePlasmaBackend {
     }
 
     fn is_available(&self) -> bool {
-        let plasma_ok = new_host_command("qdbus")
-            .arg("org.kde.plasmashell")
-            .arg("/PlasmaShell")
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false);
-
-        if !plasma_ok {
+        if !plasma_dbus::is_plasma_available() {
             return false;
         }
 
@@ -404,8 +689,12 @@ impl WallpaperBackend for KdePlasmaBackend {
 
         let target_screen = screen.unwrap_or(-1);
         let fill_mode = settings.fill_mode;
+        let pan_x = settings.pan_x.clamp(-1.0, 1.0);
+        let pan_y = settings.pan_y.clamp(-1.0, 1.0);
         let (pause_mode, battery_pauses, battery_level) = Self::map_pause_policy(settings.pause_policy);
-        let check_active_screen = settings.pause_detection_mode == "individual";
+        let pause_detection_mode = &settings.pause_detection_mode;
+        let check_active_screen = pause_detection_mode == "individual";
+        let main_screen = settings.main_display_id.max(0);
         let debug_enabled = settings.debug_enabled;
         let mute_mode = if settings.is_muted { 5 } else { 4 };
         let volume_val = (settings.volume as f64) / 100.0;
@@ -417,12 +706,12 @@ impl WallpaperBackend for KdePlasmaBackend {
         let blur_radius = settings.blur_strength.clamp(1, 64);
         let user_paused = settings.is_paused;
 
+        // Omit per-video playbackRate so global PlaybackRate updates apply live without reloading VideoUrls.
         let video_config_json = serde_json::json!([{
             "filename": video_url,
             "enabled": true,
             "duration": 0,
             "customDuration": 0,
-            "playbackRate": speed_val,
             "loop": true
         }])
         .to_string();
@@ -430,31 +719,13 @@ impl WallpaperBackend for KdePlasmaBackend {
         let video_url_json = serde_json::to_string(&video_url)
             .unwrap_or_else(|_| format!("\"{}\"", video_url));
 
-        // 2-stage PauseMode kickstart forces QtQuick onPlayingChanged edge trigger.
-        let kickstart_script = format!(
-            r#"
-var allDesktops = desktops();
-var target = {target_screen};
-for (var i = 0; i < allDesktops.length; i++) {{
-    var d = allDesktops[i];
-    if (target === -1 || d.screen === target) {{
-        d.wallpaperPlugin = "{plugin_id}";
-        d.currentConfigGroup = Array("Wallpaper", "{plugin_id}", "General");
-        d.writeConfig("PauseMode", 99);
-        d.reloadConfig();
-    }}
-}}
-"#,
-            target_screen = target_screen,
-            plugin_id = REBORN_PLUGIN_ID
-        );
-        let _ = Self::run_plasma_script(&kickstart_script);
-        std::thread::sleep(std::time::Duration::from_millis(30));
-
         let script = format!(
             r#"
 var allDesktops = desktops();
 var target = {target_screen};
+var mainScreen = {main_screen};
+var mainGeom = screenGeometry(mainScreen);
+var mainGeomStr = mainGeom ? (mainGeom.x + "," + mainGeom.y + "," + mainGeom.width + "," + mainGeom.height) : "";
 var videoUrl = {video_url_json};
 var videoConfig = {video_config_json};
 
@@ -467,9 +738,16 @@ for (var i = 0; i < allDesktops.length; i++) {{
         d.writeConfig("LastVideo", videoUrl);
         d.writeConfig("ResumeLastVideo", false);
         d.writeConfig("LastVideoPosition", 0);
+        d.writeConfig("CrossfadeEnabled", false);
+        d.writeConfig("FillBlur", false);
         d.writeConfig("PlaybackRate", {speed_val});
         d.writeConfig("FillMode", {fill_mode});
+        d.writeConfig("PanX", {pan_x});
+        d.writeConfig("PanY", {pan_y});
         d.writeConfig("CheckWindowsActiveScreen", {check_active_screen});
+        d.writeConfig("PauseDetectionMode", "{pause_detection_mode}");
+        d.writeConfig("MainDisplayId", mainScreen);
+        d.writeConfig("MainScreenGeometry", mainGeomStr);
         d.writeConfig("DebugEnabled", {debug_enabled});
         d.writeConfig("InactiveBlackScreen", {inactive_black});
         d.writeConfig("InactiveBlurScreen", {inactive_blur});
@@ -488,12 +766,16 @@ for (var i = 0; i < allDesktops.length; i++) {{
 }}
 "#,
             target_screen = target_screen,
+            main_screen = main_screen,
             plugin_id = REBORN_PLUGIN_ID,
             video_url_json = video_url_json,
             video_config_json = video_config_json,
             speed_val = speed_val,
             fill_mode = fill_mode,
+            pan_x = pan_x,
+            pan_y = pan_y,
             check_active_screen = check_active_screen,
+            pause_detection_mode = pause_detection_mode,
             debug_enabled = debug_enabled,
             inactive_black = inactive_black,
             inactive_blur = inactive_blur,
@@ -514,7 +796,9 @@ for (var i = 0; i < allDesktops.length; i++) {{
 
     fn update_settings(&self, settings: &PlaybackSettings) -> Result<(), String> {
         let (pause_mode, battery_pauses, battery_level) = Self::map_pause_policy(settings.pause_policy);
-        let check_active_screen = settings.pause_detection_mode == "individual";
+        let pause_detection_mode = &settings.pause_detection_mode;
+        let check_active_screen = pause_detection_mode == "individual";
+        let main_screen = settings.main_display_id.max(0);
         let debug_enabled = settings.debug_enabled;
         let inactive_black = settings.inactive_black_screen;
         let inactive_blur = settings.inactive_blur;
@@ -527,11 +811,19 @@ for (var i = 0; i < allDesktops.length; i++) {{
         let script = format!(
             r#"
 var allDesktops = desktops();
+var mainScreen = {main_screen};
+var mainGeom = screenGeometry(mainScreen);
+var mainGeomStr = mainGeom ? (mainGeom.x + "," + mainGeom.y + "," + mainGeom.width + "," + mainGeom.height) : "";
 for (var i = 0; i < allDesktops.length; i++) {{
     var d = allDesktops[i];
     if (d.wallpaperPlugin !== "{plugin_id}") continue;
     d.currentConfigGroup = Array("Wallpaper", "{plugin_id}", "General");
+    d.writeConfig("CrossfadeEnabled", false);
+    d.writeConfig("FillBlur", false);
     d.writeConfig("CheckWindowsActiveScreen", {check_active_screen});
+    d.writeConfig("PauseDetectionMode", "{pause_detection_mode}");
+    d.writeConfig("MainDisplayId", mainScreen);
+    d.writeConfig("MainScreenGeometry", mainGeomStr);
     d.writeConfig("DebugEnabled", {debug_enabled});
     d.writeConfig("InactiveBlackScreen", {inactive_black});
     d.writeConfig("InactiveBlurScreen", {inactive_blur});
@@ -546,8 +838,10 @@ for (var i = 0; i < allDesktops.length; i++) {{
     d.reloadConfig();
 }}
 "#,
+            main_screen = main_screen,
             plugin_id = REBORN_PLUGIN_ID,
             check_active_screen = check_active_screen,
+            pause_detection_mode = pause_detection_mode,
             debug_enabled = debug_enabled,
             inactive_black = inactive_black,
             inactive_blur = inactive_blur,
@@ -605,7 +899,9 @@ for (var i = 0; i < allDesktops.length; i++) {{
     fn resume(&self, screen: Option<i32>, settings: &PlaybackSettings, _wallpaper: Option<&WallpaperItem>) -> Result<(), String> {
         let target_screen = screen.unwrap_or(-1);
         let (pause_mode, battery_pauses, battery_level) = Self::map_pause_policy(settings.pause_policy);
-        let check_active_screen = settings.pause_detection_mode == "individual";
+        let pause_detection_mode = &settings.pause_detection_mode;
+        let check_active_screen = pause_detection_mode == "individual";
+        let main_screen = settings.main_display_id.max(0);
         let debug_enabled = settings.debug_enabled;
         let inactive_black = settings.inactive_black_screen;
         let inactive_blur = settings.inactive_blur;
@@ -619,34 +915,21 @@ for (var i = 0; i < allDesktops.length; i++) {{
             ""
         };
 
-        let kickstart_script = format!(
-            r#"
-var allDesktops = desktops();
-var target = {target_screen};
-for (var i = 0; i < allDesktops.length; i++) {{
-    var d = allDesktops[i];
-    if (target === -1 || d.screen === target) {{
-        d.currentConfigGroup = Array("Wallpaper", "{plugin_id}", "General");
-        d.writeConfig("PauseMode", 99);
-        d.reloadConfig();
-    }}
-}}
-"#,
-            target_screen = target_screen,
-            plugin_id = REBORN_PLUGIN_ID
-        );
-        let _ = Self::run_plasma_script(&kickstart_script);
-        std::thread::sleep(std::time::Duration::from_millis(30));
-
         let script = format!(
             r#"
 var allDesktops = desktops();
 var target = {target_screen};
+var mainScreen = {main_screen};
+var mainGeom = screenGeometry(mainScreen);
+var mainGeomStr = mainGeom ? (mainGeom.x + "," + mainGeom.y + "," + mainGeom.width + "," + mainGeom.height) : "";
 for (var i = 0; i < allDesktops.length; i++) {{
     var d = allDesktops[i];
     if (target === -1 || d.screen === target) {{
         d.currentConfigGroup = Array("Wallpaper", "{plugin_id}", "General");
 {restart_script}        d.writeConfig("CheckWindowsActiveScreen", {check_active_screen});
+        d.writeConfig("PauseDetectionMode", "{pause_detection_mode}");
+        d.writeConfig("MainDisplayId", mainScreen);
+        d.writeConfig("MainScreenGeometry", mainGeomStr);
         d.writeConfig("DebugEnabled", {debug_enabled});
         d.writeConfig("InactiveBlackScreen", {inactive_black});
         d.writeConfig("InactiveBlurScreen", {inactive_blur});
@@ -663,9 +946,11 @@ for (var i = 0; i < allDesktops.length; i++) {{
 }}
 "#,
             target_screen = target_screen,
+            main_screen = main_screen,
             plugin_id = REBORN_PLUGIN_ID,
             restart_script = restart_script,
             check_active_screen = check_active_screen,
+            pause_detection_mode = pause_detection_mode,
             debug_enabled = debug_enabled,
             inactive_black = inactive_black,
             inactive_blur = inactive_blur,
@@ -705,6 +990,7 @@ for (var i = 0; i < allDesktops.length; i++) {{
     }
 
     fn set_speed(&self, speed: f32) -> Result<(), String> {
+        // Update only PlaybackRate without touching VideoUrls so playback adjusts smoothly without restarting.
         let script = format!(
             r#"
 var allDesktops = desktops();
@@ -712,14 +998,6 @@ for (var i = 0; i < allDesktops.length; i++) {{
     var d = allDesktops[i];
     if (d.wallpaperPlugin !== "{plugin_id}") continue;
     d.currentConfigGroup = Array("Wallpaper", "{plugin_id}", "General");
-    var current = d.readConfig("VideoUrls");
-    try {{
-        var parsed = JSON.parse(current);
-        for (var j = 0; j < parsed.length; j++) {{
-            parsed[j].playbackRate = {speed};
-        }}
-        d.writeConfig("VideoUrls", JSON.stringify(parsed));
-    }} catch(e) {{}}
     d.writeConfig("PlaybackRate", {speed});
     d.writeConfig("ConfigRevision", (parseInt(d.readConfig("ConfigRevision")) || 0) + 1);
     d.reloadConfig();
@@ -732,7 +1010,9 @@ for (var i = 0; i < allDesktops.length; i++) {{
         Ok(())
     }
 
-    fn set_geometry(&self, fill_mode: u32, _pan_x: f32, _pan_y: f32) -> Result<(), String> {
+    fn set_geometry(&self, fill_mode: u32, pan_x: f32, pan_y: f32) -> Result<(), String> {
+        let px = pan_x.clamp(-1.0, 1.0);
+        let py = pan_y.clamp(-1.0, 1.0);
         let script = format!(
             r#"
 var allDesktops = desktops();
@@ -741,12 +1021,16 @@ for (var i = 0; i < allDesktops.length; i++) {{
     if (d.wallpaperPlugin !== "{plugin_id}") continue;
     d.currentConfigGroup = Array("Wallpaper", "{plugin_id}", "General");
     d.writeConfig("FillMode", {fill_mode});
+    d.writeConfig("PanX", {px});
+    d.writeConfig("PanY", {py});
     d.writeConfig("ConfigRevision", (parseInt(d.readConfig("ConfigRevision")) || 0) + 1);
     d.reloadConfig();
 }}
 "#,
             plugin_id = REBORN_PLUGIN_ID,
-            fill_mode = fill_mode
+            fill_mode = fill_mode,
+            px = px,
+            py = py
         );
         Self::run_plasma_script(&script)?;
         Ok(())

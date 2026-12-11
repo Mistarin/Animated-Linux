@@ -541,7 +541,8 @@ Item {
 """)
         print("[Installer] Updated QtMultimedia.qml (V3)")
 
-# Smart Video Wallpaper Reborn plugin (self-healing from system copy)
+# Smart Video Wallpaper Reborn plugin (self-healing from system copy, V5)
+REBORN_PATCH_MARKER = "// ANIMATED_LINUX_PATCH_V5"
 reborn_sys = "/usr/share/plasma/wallpapers/luisbocanegra.smart.video.wallpaper.reborn"
 reborn_user = os.path.expanduser("~/.local/share/plasma/wallpapers/luisbocanegra.smart.video.wallpaper.reborn")
 if os.path.isdir(reborn_sys) and not os.path.isdir(reborn_user):
@@ -551,15 +552,23 @@ if os.path.isdir(reborn_user):
     reborn_xml = os.path.join(reborn_user, "contents/config/main.xml")
     reborn_qml = os.path.join(reborn_user, "contents/ui/main.qml")
     reborn_tasks = os.path.join(reborn_user, "contents/ui/TasksModel.qml")
+    reborn_vp = os.path.join(reborn_user, "contents/ui/VideoPlayer.qml")
+    reborn_fp = os.path.join(reborn_user, "contents/ui/FadePlayer.qml")
 
     if os.path.isdir(reborn_sys):
         needs_reset = True
         if os.path.isfile(reborn_qml):
             with open(reborn_qml, "r", encoding="utf-8") as f:
                 c = f.read()
-            needs_reset = (PATCH_MARKER not in c or r"\n    property" in c)
+            needs_reset = (REBORN_PATCH_MARKER not in c or r"\n    property" in c)
         if needs_reset:
-            for rel in ("contents/config/main.xml", "contents/ui/main.qml", "contents/ui/TasksModel.qml"):
+            for rel in (
+                "contents/config/main.xml",
+                "contents/ui/main.qml",
+                "contents/ui/TasksModel.qml",
+                "contents/ui/VideoPlayer.qml",
+                "contents/ui/FadePlayer.qml",
+            ):
                 src = os.path.join(reborn_sys, rel)
                 dst = os.path.join(reborn_user, rel)
                 if os.path.isfile(src):
@@ -571,15 +580,42 @@ if os.path.isdir(reborn_user):
         ("RestartOnResume", '    <entry name="RestartOnResume" type="Bool">\n      <label>Restart video from beginning on resume</label>\n      <default>false</default>\n    </entry>\n'),
         ("UserPaused", '    <entry name="UserPaused" type="Bool">\n      <label>Manual user pause state</label>\n      <default>false</default>\n    </entry>\n'),
         ("ConfigRevision", '    <entry name="ConfigRevision" type="Int">\n      <label>Monotonic config sync revision</label>\n      <default>0</default>\n    </entry>\n'),
+        ("PanX", '    <entry name="PanX" type="Double">\n      <label>Horizontal video pan offset</label>\n      <default>0.0</default>\n    </entry>\n'),
+        ("PanY", '    <entry name="PanY" type="Double">\n      <label>Vertical video pan offset</label>\n      <default>0.0</default>\n    </entry>\n'),
+        ("PauseDetectionMode", '    <entry name="PauseDetectionMode" type="String">\n      <label>Window pause detection scope (individual, main, all)</label>\n      <default>individual</default>\n    </entry>\n'),
+        ("MainDisplayId", '    <entry name="MainDisplayId" type="Int">\n      <label>Main display index for window tracking</label>\n      <default>0</default>\n    </entry>\n'),
+        ("MainScreenGeometry", '    <entry name="MainScreenGeometry" type="String">\n      <label>Main display screen geometry x,y,w,h</label>\n      <default></default>\n    </entry>\n'),
     ])
 
     if os.path.isfile(reborn_tasks):
         with open(reborn_tasks, "r", encoding="utf-8") as f:
             tc = f.read()
-        if "fullScreenExists" not in tc:
+        if REBORN_PATCH_MARKER not in tc:
             tc = tc.replace(
-                "property bool maximizedExists: false",
-                "property bool maximizedExists: false\n    property bool fullScreenExists: false",
+                "    property bool maximizedExists: false",
+                """    // ANIMATED_LINUX_PATCH_V5
+    property bool maximizedExists: false
+    property bool fullScreenExists: false
+    property string pauseDetectionMode: main.pauseDetectionMode
+    property string mainScreenGeometry: main.mainScreenGeometry
+    property var parsedMainRect: {
+        if (!mainScreenGeometry || mainScreenGeometry.length === 0) return null;
+        const parts = mainScreenGeometry.split(",");
+        if (parts.length !== 4) return null;
+        const x = parseFloat(parts[0]);
+        const y = parseFloat(parts[1]);
+        const w = parseFloat(parts[2]);
+        const h = parseFloat(parts[3]);
+        if (isNaN(x) || isNaN(y) || isNaN(w) || isNaN(h) || w <= 0 || h <= 0) return null;
+        return Qt.rect(x, y, w, h);
+    }
+    onPauseDetectionModeChanged: Qt.callLater(() => root.updateWindowsinfo())
+    onMainScreenGeometryChanged: Qt.callLater(() => root.updateWindowsinfo())""",
+                1,
+            )
+            tc = tc.replace(
+                "        screenGeometry: root.screenGeometry\n        filterByVirtualDesktop: true\n        filterByScreen: activeScreenOnly",
+                '        screenGeometry: (root.pauseDetectionMode === "main" && root.parsedMainRect !== null) ? root.parsedMainRect : root.screenGeometry\n        filterByVirtualDesktop: true\n        filterByScreen: root.pauseDetectionMode === "individual" || (root.pauseDetectionMode === "main" && root.parsedMainRect !== null)',
                 1,
             )
             tc = tc.replace(
@@ -599,12 +635,168 @@ if os.path.isdir(reborn_user):
             )
             with open(reborn_tasks, "w", encoding="utf-8") as f:
                 f.write(tc)
-            print("[Installer] Patched Reborn TasksModel.qml (V3)")
+            print("[Installer] Patched Reborn TasksModel.qml (V5)")
+
+    if os.path.isfile(reborn_vp):
+        with open(reborn_vp, "r", encoding="utf-8") as f:
+            vc = f.read()
+        if REBORN_PATCH_MARKER not in vc:
+            vc = vc.replace(
+                "    property real playbackRate",
+                "    // ANIMATED_LINUX_PATCH_V5\n    property real playbackRate\n    property real panX: 0.0\n    property real panY: 0.0",
+                1,
+            )
+            vc = vc.replace(
+                "    VideoOutput {\n        id: videoOutput\n        fillMode: VideoOutput.PreserveAspectCrop\n        anchors.fill: parent\n    }",
+                """    VideoOutput {
+        id: videoOutput
+        fillMode: VideoOutput.PreserveAspectCrop
+        anchors.fill: parent
+        transform: Translate {
+            x: root.width * root.panX
+            y: root.height * root.panY
+        }
+    }""",
+                1,
+            )
+            vc = vc.replace(
+                """    ShaderEffectSource {
+        id: videoBlur
+        width: parent.width * root.fitScale + (root.fillBlurRadius * 2)
+        height: parent.height * root.fitScale + (root.fillBlurRadius * 2)
+        sourceItem: root.showFillBlur ? videoOutput : null
+        live: true
+        anchors.centerIn: parent
+        clip: true
+        visible: false
+    }
+
+    FastBlur {
+        id: fillBlur
+        source: videoBlur
+        radius: root.fillBlurRadius
+        visible: root.showFillBlur && videoBlur.sourceItem
+        anchors.fill: videoBlur
+        anchors.centerIn: parent
+        z: -1
+    }""",
+                """    Loader {
+        id: fillBlurLoader
+        active: root.showFillBlur
+        anchors.centerIn: parent
+        z: -1
+        sourceComponent: Item {
+            width: root.width * root.fitScale + (root.fillBlurRadius * 2)
+            height: root.height * root.fitScale + (root.fillBlurRadius * 2)
+            ShaderEffectSource {
+                id: videoBlur
+                anchors.fill: parent
+                sourceItem: videoOutput
+                live: true
+                clip: true
+                visible: false
+            }
+            FastBlur {
+                source: videoBlur
+                radius: root.fillBlurRadius
+                anchors.fill: parent
+            }
+        }
+    }""",
+                1,
+            )
+            with open(reborn_vp, "w", encoding="utf-8") as f:
+                f.write(vc)
+            print("[Installer] Patched Reborn VideoPlayer.qml (V5)")
+
+    if os.path.isfile(reborn_fp):
+        with open(reborn_fp, "r", encoding="utf-8") as f:
+            fc = f.read()
+        if REBORN_PATCH_MARKER not in fc:
+            fc = fc.replace(
+                "    property real playbackRate: 1",
+                "    // ANIMATED_LINUX_PATCH_V5\n    property real playbackRate: 1\n    property real panX: 0.0\n    property real panY: 0.0",
+                1,
+            )
+            fc = fc.replace(
+                """        if (primaryPlayer) {
+            videoPlayer2.playerSource = root.currentSource;
+            videoPlayer2.play();
+            root.primaryPlayer = false;
+            videoPlayer1.opacity = 0;
+        } else {
+            videoPlayer1.playerSource = root.currentSource;
+            videoPlayer1.play();
+            root.primaryPlayer = true;
+            videoPlayer1.opacity = 1;
+        }""",
+                """        if (primaryPlayer) {
+            videoPlayer2.playerSource = root.currentSource;
+            videoPlayer2.play();
+            root.primaryPlayer = false;
+            videoPlayer1.opacity = 0;
+            if (root.crossfadeDuration === 0) {
+                videoPlayer1.stop();
+                videoPlayer1.playerSource = Utils.createVideo("");
+            }
+        } else {
+            videoPlayer1.playerSource = root.currentSource;
+            videoPlayer1.play();
+            root.primaryPlayer = true;
+            videoPlayer1.opacity = 1;
+            if (root.crossfadeDuration === 0) {
+                videoPlayer2.stop();
+                videoPlayer2.playerSource = Utils.createVideo("");
+            }
+        }""",
+                1,
+            )
+            fc = fc.replace(
+                "        fillMode: root.fillMode\n",
+                "        fillMode: root.fillMode\n        panX: root.panX\n        panY: root.panY\n",
+            )
+            fc = fc.replace(
+                """        onPositionChanged: {
+            if (!root.primaryPlayer) {
+                return;
+            }
+            if (!root.restoreLastPosition) {
+                root.lastVideoPosition = position;
+            }""",
+                """        onPositionChanged: {
+            if (!root.primaryPlayer || (!root.resumeLastVideo && !root.crossfadeEnabled)) {
+                return;
+            }
+            if (root.resumeLastVideo && !root.restoreLastPosition) {
+                root.lastVideoPosition = position;
+            }""",
+                1,
+            )
+            fc = fc.replace(
+                """        onPositionChanged: {
+            if (root.primaryPlayer) {
+                return;
+            }
+            root.lastVideoPosition = position;""",
+                """        onPositionChanged: {
+            if (root.primaryPlayer || (!root.resumeLastVideo && !root.crossfadeEnabled)) {
+                return;
+            }
+            if (root.resumeLastVideo) {
+                root.lastVideoPosition = position;
+            }""",
+                1,
+            )
+            with open(reborn_fp, "w", encoding="utf-8") as f:
+                f.write(fc)
+            print("[Installer] Patched Reborn FadePlayer.qml (V5)")
 
     if os.path.isfile(reborn_qml):
         with open(reborn_qml, "r", encoding="utf-8") as f:
             qc = f.read()
-        if PATCH_MARKER not in qc:
+        if REBORN_PATCH_MARKER not in qc:
+            if "import QtQuick.Effects" not in qc:
+                qc = qc.replace("import Qt5Compat.GraphicalEffects", "import QtQuick.Effects", 1)
             qc = qc.replace(
                 "        let play = false;\n        switch (main.configuration.PauseMode) {\n        case Enum.PauseMode.MaximizedOrFullScreen:\n            play = !windowModel.maximizedExists;\n            break;\n        case Enum.PauseMode.ActiveWindowPresent:\n            play = !windowModel.activeExists;\n            break;\n        case Enum.PauseMode.WindowVisible:\n            play = !windowModel.visibleExists;\n            break;\n        case Enum.PauseMode.Never:\n            play = true;\n        }\n        return play;",
                 "        if (main.userPaused) {\n            return false;\n        }\n        let play = false;\n        switch (main.configuration.PauseMode) {\n        case Enum.PauseMode.MaximizedOrFullScreen:\n            play = !windowModel.maximizedExists;\n            break;\n        case Enum.PauseMode.ActiveWindowPresent:\n            play = !windowModel.activeExists;\n            break;\n        case Enum.PauseMode.WindowVisible:\n            play = !windowModel.visibleExists;\n            break;\n        case Enum.PauseMode.Never:\n            play = true;\n            break;\n        case 4:\n            play = !windowModel.fullScreenExists;\n            break;\n        }\n        return play;",
@@ -617,13 +809,17 @@ if os.path.isdir(reborn_user):
             )
             qc = qc.replace(
                 "    property bool debugEnabled: main.configuration.DebugEnabled",
-                """    // ANIMATED_LINUX_PATCH_V4
+                """    // ANIMATED_LINUX_PATCH_V5
     property bool debugEnabled: false
     property bool inactiveBlackScreen: false
     property bool inactiveBlurScreen: false
     property int blurRadiusVal: 32
     property bool restartOnResume: false
     property bool userPaused: false
+    property real panX: 0.0
+    property real panY: 0.0
+    property string pauseDetectionMode: "individual"
+    property string mainScreenGeometry: ""
     property int configRevision: main.configuration.ConfigRevision || 0
 
     function readBoolCfg(val) {
@@ -642,6 +838,17 @@ if os.path.isdir(reborn_user):
         main.blurRadiusVal = (!isNaN(parsedRadius) && parsedRadius > 0) ? Math.min(64, Math.max(1, parsedRadius)) : 32;
         main.restartOnResume = readBoolCfg(main.configuration.RestartOnResume);
         main.userPaused = readBoolCfg(main.configuration.UserPaused);
+        const px = parseFloat(main.configuration.PanX);
+        const py = parseFloat(main.configuration.PanY);
+        main.panX = isNaN(px) ? 0.0 : Math.max(-1.0, Math.min(1.0, px));
+        main.panY = isNaN(py) ? 0.0 : Math.max(-1.0, Math.min(1.0, py));
+        const detMode = main.configuration.PauseDetectionMode;
+        if (detMode === "individual" || detMode === "main" || detMode === "all") {
+            main.pauseDetectionMode = detMode;
+        } else {
+            main.pauseDetectionMode = readBoolCfg(main.configuration.CheckWindowsActiveScreen) ? "individual" : "all";
+        }
+        main.mainScreenGeometry = main.configuration.MainScreenGeometry ? String(main.configuration.MainScreenGeometry) : "";
     }
 
     onConfigRevisionChanged: syncAnimatedLinuxConfig()
@@ -664,15 +871,23 @@ if os.path.isdir(reborn_user):
                 1,
             )
             qc = qc.replace(
+                "            fillMode: main.configuration.FillMode",
+                "            fillMode: main.configuration.FillMode\n            panX: main.panX\n            panY: main.panY",
+                1,
+            )
+            qc = qc.replace(
                 "    FastBlur {\n        id: mainBlur\n        source: background\n        radius: main.showBlur ? main.configuration.BlurRadius : 0\n        visible: radius !== 0\n        anchors.fill: background\n        Behavior on radius {\n            NumberAnimation {\n                duration: main.blurAnimationDuration\n            }\n        }\n    }",
-                """    FastBlur {
+                """    MultiEffect {
         id: mainBlur
         source: background
-        radius: (main.inactiveBlurScreen && main.showBlur) ? main.blurRadiusVal : 0
-        visible: main.inactiveBlurScreen && (main.showBlur || radius > 0.001)
         anchors.fill: background
+        autoPaddingEnabled: false
+        blurEnabled: true
+        blurMax: 64
+        blur: (main.inactiveBlurScreen && main.showBlur) ? (main.blurRadiusVal / 64.0) : 0.0
+        visible: main.inactiveBlurScreen && (main.showBlur || blur > 0.001)
         z: 998
-        Behavior on radius {
+        Behavior on blur {
             enabled: main.inactiveBlurScreen
             NumberAnimation {
                 duration: main.blurAnimationDuration
@@ -703,6 +918,16 @@ if os.path.isdir(reborn_user):
         function onRestartOnResumeChanged() {
             if (!main.playing && main.restartOnResume) {
                 try { player.player.position = 0; } catch(e) {}
+            }
+        }
+        function onScreenIsOffChanged() {
+            if (!main.screenIsOff && main.playing) {
+                wakeRecoveryTimer.restart();
+            }
+        }
+        function onScreenLockedChanged() {
+            if (!main.screenLocked && main.playing) {
+                wakeRecoveryTimer.restart();
             }
         }
     }""",
@@ -763,12 +988,29 @@ if os.path.isdir(reborn_user):
     }
 
     Timer {
+        id: wakeRecoveryTimer
+        interval: 350
+        repeat: false
+        onTriggered: {
+            if (main.playing && main.videosConfig.length > 0 && !player.player.playing) {
+                player.stop();
+                player.play();
+            }
+        }
+    }
+
+    Timer {
         id: startTimer""",
+                1,
+            )
+            qc = qc.replace(
+                "    function save() {\n        // Save last video and position to resume from it on next login/lock",
+                "    function save() {\n        if (!main.resumeLastVideo) return;\n        // Save last video and position to resume from it on next login/lock",
                 1,
             )
             with open(reborn_qml, "w", encoding="utf-8") as f:
                 f.write(qc)
-            print("[Installer] Patched Reborn main.qml (V3)")
+            print("[Installer] Patched Reborn main.qml (V5)")
 PYEOF
 fi
 

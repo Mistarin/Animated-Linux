@@ -408,6 +408,7 @@ async fn batch_import_wallpapers(
     source_paths: Vec<String>,
 ) -> Result<BatchImportResult, String> {
     use tauri::Emitter;
+    let _tray_guard = tray::TrayLoadingGuard::new(&app, "Importing wallpapers...");
 
     let wp_mgr = state.wallpaper_mgr.clone();
 
@@ -571,20 +572,31 @@ fn rename_wallpaper(state: State<'_, AppState>, id: String, new_title: String) -
 }
 
 #[tauri::command]
-async fn apply_wallpaper(state: State<'_, AppState>, wallpaper: WallpaperItem, screen: Option<i32>) -> Result<(), String> {
+async fn apply_wallpaper(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    wallpaper: WallpaperItem,
+    screen: Option<i32>,
+) -> Result<(), String> {
+    let mut tray_guard = tray::TrayLoadingGuard::new(&app, &format!("Loading {}...", wallpaper.title));
     state.request_manager.apply_wallpaper(wallpaper.clone(), screen).await?;
     state.steam_mgr.set_wallpaper_presence(&wallpaper.title);
+    tray_guard.set_idle_status(format!("Playing: {}", wallpaper.title));
     Ok(())
 }
 
 #[tauri::command]
-async fn stop_wallpaper(state: State<'_, AppState>) -> Result<(), String> {
-    state.request_manager.stop_wallpaper().await
+async fn stop_wallpaper(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    state.request_manager.stop_wallpaper().await?;
+    tray::set_status(&app, "Idle");
+    Ok(())
 }
 
 #[tauri::command]
-async fn reset_desktop_wallpaper(state: State<'_, AppState>) -> Result<(), String> {
-    state.request_manager.reset_desktop().await
+async fn reset_desktop_wallpaper(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    state.request_manager.reset_desktop().await?;
+    tray::set_status(&app, "Idle");
+    Ok(())
 }
 
 #[tauri::command]
@@ -594,13 +606,30 @@ fn get_active_wallpaper(state: State<'_, AppState>) -> Option<WallpaperItem> {
 
 #[tauri::command]
 async fn set_playback_state(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     is_paused: bool,
     volume: u32,
     is_muted: bool,
     speed: f32,
 ) -> Result<(), String> {
-    state.request_manager.set_playback_state(is_paused, volume, is_muted, speed).await
+    state.request_manager.set_playback_state(is_paused, volume, is_muted, speed).await?;
+    let active_title = state
+        .wallpaper_mgr
+        .active_wallpaper
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .map(|w| w.title.clone());
+    if let Some(title) = active_title {
+        let status = if is_paused {
+            format!("Paused: {}", title)
+        } else {
+            format!("Playing: {}", title)
+        };
+        tray::set_status(&app, &status);
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -944,12 +973,14 @@ fn encode_variant_internal(
 
 #[tauri::command]
 async fn compress_wallpaper(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     id: String,
     quality_level: u32,
     target_fps: u32,
     force_reencode: Option<bool>,
 ) -> Result<WallpaperItem, String> {
+    let _tray_guard = tray::TrayLoadingGuard::new(&app, &format!("Encoding Q{} variant...", quality_level));
     let (item_id, item_format, item_fpath, item_tpath) = {
         let library = state.wallpaper_mgr.load_library();
         let item = library
@@ -1031,6 +1062,7 @@ async fn compress_all_wallpapers(
     target_fps: u32,
 ) -> Result<CachingFinishedPayload, String> {
     use tauri::Emitter;
+    let _tray_guard = tray::TrayLoadingGuard::new(&app, &format!("Caching library (Q{})...", quality_level));
 
     BATCH_CANCEL_REQUESTED.store(false, Ordering::SeqCst);
 
@@ -1673,7 +1705,7 @@ fn main() {
     }
 
     let steam_mgr = SteamManager::new(480);
-    let wallpaper_mgr = Arc::new(WallpaperManager::new());
+    let wallpaper_mgr = Arc::new(WallpaperManager::new_deferred());
     let workshop_mgr = WorkshopManager::new();
     let request_manager = Arc::new(RequestManager::new(wallpaper_mgr.clone()));
 
@@ -1712,27 +1744,48 @@ fn main() {
                 }
             }
 
-            if let Err(e) = tray::setup_tray(app.handle()) {
+            if let Err(e) = tray::setup_tray(app.handle(), true) {
                 eprintln!("[Tray] Warning: could not initialize system tray: {}", e);
             }
 
-            // Automatically restore active wallpaper and state on app launch if present upon exiting the app
+            // Patch Plasma plugins and restore the last active wallpaper asynchronously while the tray wheel spins.
             let req_mgr_init = request_manager.clone();
             let wp_mgr_init = wallpaper_mgr.clone();
+            let app_handle_init = app.handle().clone();
             tauri::async_runtime::spawn(async move {
-                // Short grace interval allowing window/display/desktop session to stabilize
-                tokio::time::sleep(std::time::Duration::from_millis(350)).await;
-                let maybe_active = wp_mgr_init.active_wallpaper.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                tray::update_loading_status(&app_handle_init, "Checking Plasma plugins...");
+                let _ = tokio::task::spawn_blocking(WallpaperManager::ensure_plugins_patched).await;
+
+                // Brief pause so the desktop session and display outputs settle on login autostart.
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                let maybe_active = wp_mgr_init
+                    .active_wallpaper
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
                 if let Some(active) = maybe_active {
-                    println!("[AnimatedLinux] Automatically loading last active wallpaper state on app launch: {}", active.title);
+                    tray::update_loading_status(&app_handle_init, &format!("Loading {}...", active.title));
+                    println!("[AnimatedLinux] Restoring last active wallpaper on launch: {}", active.title);
                     if let Err(e) = req_mgr_init.apply_wallpaper(active.clone(), None).await {
                         eprintln!("[AnimatedLinux] Warning on initial wallpaper apply: {}, retrying once...", e);
                         tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
-                        let retry_active = wp_mgr_init.active_wallpaper.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                        let retry_active = wp_mgr_init
+                            .active_wallpaper
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .clone();
                         if let Some(act) = retry_active {
                             let _ = req_mgr_init.apply_wallpaper(act, None).await;
                         }
                     }
+                    let final_status = if wp_mgr_init.is_paused() {
+                        format!("Paused: {}", active.title)
+                    } else {
+                        format!("Playing: {}", active.title)
+                    };
+                    tray::end_loading(&app_handle_init, Some(&final_status));
+                } else {
+                    tray::end_loading(&app_handle_init, Some("Idle"));
                 }
             });
 

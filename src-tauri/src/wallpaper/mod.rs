@@ -110,6 +110,17 @@ impl WallpaperManager {
         Self::new_in_dir(storage_dir, true)
     }
 
+    /// Creates the manager without running synchronous plugin patching so the tray icon can appear immediately.
+    pub fn new_deferred() -> Self {
+        let storage_dir = resolve_app_storage_dir();
+        Self::new_in_dir(storage_dir, false)
+    }
+
+    pub fn ensure_plugins_patched() {
+        KdePlasmaBackend::ensure_local_patch();
+        KdePlasmaMpvBackend::ensure_local_patch();
+    }
+
     fn new_in_dir(storage_dir: PathBuf, patch_plugins: bool) -> Self {
         let _ = std::fs::create_dir_all(&storage_dir);
         let _ = std::fs::create_dir_all(storage_dir.join("thumbnails"));

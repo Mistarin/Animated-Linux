@@ -82,13 +82,36 @@ uninstall_desktop_entry() {
     fi
 }
 
+SPINNER_PID=""
+
+start_launcher_spinner() {
+    local msg="${1:-Loading Animated Linux...}"
+    if [ -n "$SPINNER_PID" ]; then
+        return 0
+    fi
+    if [ -f "$ROOT_DIR/setup/tray_spinner.py" ] && command -v python3 >/dev/null 2>&1; then
+        python3 "$ROOT_DIR/setup/tray_spinner.py" "$msg" >/dev/null 2>&1 &
+        SPINNER_PID=$!
+    fi
+}
+
+stop_launcher_spinner() {
+    if [ -n "$SPINNER_PID" ]; then
+        kill "$SPINNER_PID" 2>/dev/null || true
+        wait "$SPINNER_PID" 2>/dev/null || true
+        SPINNER_PID=""
+    fi
+}
+
+trap stop_launcher_spinner EXIT INT TERM
+
 is_outdated() {
     local target="$1"
     if [ ! -f "$target" ]; then
         return 0
     fi
     local newer_files
-    newer_files=$(find "$ROOT_DIR/src" "$ROOT_DIR/src-tauri/src" "$ROOT_DIR/index.html" "$ROOT_DIR/setup" "$ROOT_DIR/src-tauri/Cargo.toml" -type f -newer "$target" 2>/dev/null | head -n 1)
+    newer_files=$(find "$ROOT_DIR/src" "$ROOT_DIR/src-tauri/src" "$ROOT_DIR/index.html" "$ROOT_DIR/src-tauri/Cargo.toml" -type f -newer "$target" 2>/dev/null | head -n 1)
     if [ -n "$newer_files" ]; then
         return 0
     fi
@@ -105,6 +128,7 @@ build_binary() {
         echo ""
         exit 1
     fi
+    start_launcher_spinner "Building Animated Linux..."
     echo "[Launcher] Compiling standalone native executable..."
     export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
     pnpm tauri build --no-bundle
@@ -173,9 +197,25 @@ show_help() {
     exit 0
 }
 
-# Ensure KDE Plasma MPV plugin environment if running under Plasma
+# Fast-check KDE Plasma plugin patch markers so normal launches skip setup overhead.
 if [ "${XDG_CURRENT_DESKTOP:-}" = "KDE" ] || command -v qdbus >/dev/null 2>&1; then
-    bash "$ROOT_DIR/setup/install_plasma_mpv.sh" >/dev/null 2>&1 || true
+    REBORN_QML="$HOME/.local/share/plasma/wallpapers/luisbocanegra.smart.video.wallpaper.reborn/contents/ui/main.qml"
+    CATSOUT_QML="$HOME/.local/share/plasma/wallpapers/com.github.catsout.wallpaperEngineKde/contents/ui/main.qml"
+    NEEDS_PLASMA_PATCH=0
+    if [ -d "/usr/share/plasma/wallpapers/luisbocanegra.smart.video.wallpaper.reborn" ]; then
+        if ! grep -q "ANIMATED_LINUX_PATCH_V5" "$REBORN_QML" 2>/dev/null; then
+            NEEDS_PLASMA_PATCH=1
+        fi
+    fi
+    if [ -d "/usr/share/plasma/wallpapers/com.github.catsout.wallpaperEngineKde" ]; then
+        if ! grep -q "ANIMATED_LINUX_PATCH_V4" "$CATSOUT_QML" 2>/dev/null; then
+            NEEDS_PLASMA_PATCH=1
+        fi
+    fi
+    if [ "$NEEDS_PLASMA_PATCH" -eq 1 ]; then
+        start_launcher_spinner "Updating Plasma plugins..."
+        bash "$ROOT_DIR/setup/install_plasma_mpv.sh" >/dev/null 2>&1 || true
+    fi
 fi
 
 # Check essential runtime dependencies
@@ -268,8 +308,10 @@ if [ -z "$FOUND_BINARY" ] || is_outdated "$FOUND_BINARY"; then
 fi
 
 if [ -n "$FOUND_BINARY" ] && [ -x "$FOUND_BINARY" ]; then
+    stop_launcher_spinner
     exec "$FOUND_BINARY" "${PASSTHROUGH_ARGS[@]}"
 else
+    stop_launcher_spinner
     echo "[Error] Could not find or build executable: $FOUND_BINARY"
     echo "Tip: Run './launch.sh --dev' to run directly from source with live HMR."
     exit 1

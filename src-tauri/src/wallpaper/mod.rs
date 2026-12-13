@@ -1153,11 +1153,65 @@ mod tests {
             let once = KdePlasmaMpvBackend::patch_main_qml(&orig);
             let twice = KdePlasmaMpvBackend::patch_main_qml(&once);
             assert_eq!(once, twice);
-            assert!(once.contains("ANIMATED_LINUX_PATCH_V4"));
+            assert!(once.contains("ANIMATED_LINUX_PATCH_V5"));
+            assert_eq!(once.matches("property int    blurMode:").count(), 1);
             assert_eq!(once.matches("property bool   restartOnResume:").count(), 1);
             assert_eq!(once.matches("property bool   userPaused:").count(), 1);
             assert!(once.contains("!background.userPaused"));
         }
+
+        // Verify self-healing on a corrupted local-only V4+V3 main.qml with duplicate properties.
+        let corrupted_v4_v3 = r#"Rectangle {
+    id: background
+    property int    pauseBatPercent: wallpaper.configuration.PauseBatPercent
+    // ANIMATED_LINUX_PATCH_V4
+    property int    blurMode: 5
+    property bool   inactiveBlack: false
+    property bool   inactiveBlur: false
+    property int    blurRadius: 32
+    property int    targetFps: 0
+    property bool   restartOnResume: false
+    property bool   userPaused: false
+    property int    blurMode: wallpaper.configuration.BlurMode
+    property bool   inactiveBlack: wallpaper.configuration.InactiveBlackScreen
+    property bool   inactiveBlur: wallpaper.configuration.InactiveBlurScreen
+    property int    blurRadius: wallpaper.configuration.BlurRadius
+    property bool   restartOnResume: wallpaper.configuration.RestartOnResume
+    property bool   userPaused: wallpaper.configuration.UserPaused
+
+    property var curOpt: ({})
+    onPerOptChangedChanged: {
+        background.syncAnimatedLinuxConfig();
+        background.inactiveBlack = false;
+        pyext.read_wallpaper_config(workshopid).then((res) => this.curOpt = res);
+    }
+    property bool   ok: !windowModel.reqPause && !powerSource.reqPause && !userPaused
+    Timer {
+        id: hookTimer
+        Component.onCompleted: {
+        background.syncAnimatedLinuxConfig();
+            background.hookMouse.connect(background.hookMouseSlot);
+        }
+    }
+    function autoPause() {
+        background.ok ? backendLoader.item.play() : backendLoader.item.pause();
+    }
+    Component.onCompleted: {
+        // load first backend
+        applySource();
+    }
+}"#;
+        let healed = KdePlasmaMpvBackend::patch_main_qml(corrupted_v4_v3);
+        let healed_twice = KdePlasmaMpvBackend::patch_main_qml(&healed);
+        assert_eq!(healed, healed_twice);
+        assert!(healed.contains("ANIMATED_LINUX_PATCH_V5"));
+        assert_eq!(healed.matches("property int    blurMode:").count(), 1);
+        assert_eq!(healed.matches("property bool   inactiveBlack:").count(), 1);
+        assert_eq!(healed.matches("property bool   inactiveBlur:").count(), 1);
+        assert_eq!(healed.matches("property int    blurRadius:").count(), 1);
+        assert_eq!(healed.matches("property bool   restartOnResume:").count(), 1);
+        assert_eq!(healed.matches("property bool   userPaused:").count(), 1);
+        assert_eq!(healed.matches("background.syncAnimatedLinuxConfig();").count(), 4);
     }
 
     #[test]

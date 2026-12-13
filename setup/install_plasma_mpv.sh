@@ -43,7 +43,7 @@ if command -v python3 >/dev/null 2>&1; then
 import os
 import shutil
 
-PATCH_MARKER = "// ANIMATED_LINUX_PATCH_V4"
+PATCH_MARKER = "// ANIMATED_LINUX_PATCH_V5"
 
 def inject_xml_entries(xml_path, entries):
     if not os.path.isfile(xml_path):
@@ -79,6 +79,7 @@ if os.path.isdir(catsout_user):
                 c = f.read()
             needs_reset = (
                 PATCH_MARKER not in c
+                or c.count("property int    blurMode:") > 1
                 or c.count("property bool   restartOnResume:") > 1
                 or c.count("property bool   userPaused:") > 1
             )
@@ -102,7 +103,18 @@ if os.path.isdir(catsout_user):
     if os.path.isfile(main_qml):
         with open(main_qml, "r", encoding="utf-8") as f:
             content = f.read()
-        if PATCH_MARKER not in content:
+        has_duplicates = any(
+            content.count(prop) > 1
+            for prop in (
+                "property int    blurMode:",
+                "property bool   inactiveBlack:",
+                "property bool   inactiveBlur:",
+                "property int    blurRadius:",
+                "property bool   restartOnResume:",
+                "property bool   userPaused:",
+            )
+        )
+        if PATCH_MARKER not in content or has_duplicates:
             for dup in (
                 "    property bool   inactiveBlackScreen: wallpaper.configuration.InactiveBlackScreen\n",
                 "    property bool   restartOnResume: wallpaper.configuration.RestartOnResume\n",
@@ -112,7 +124,7 @@ if os.path.isdir(catsout_user):
 
             props_anchor = "    property int    pauseBatPercent: wallpaper.configuration.PauseBatPercent"
             props_block = """    property int    pauseBatPercent: wallpaper.configuration.PauseBatPercent
-    // ANIMATED_LINUX_PATCH_V4
+    // ANIMATED_LINUX_PATCH_V5
     property int    blurMode: 5
     property bool   inactiveBlack: false
     property bool   inactiveBlur: false
@@ -158,32 +170,51 @@ if os.path.isdir(catsout_user):
             background.syncAnimatedLinuxConfig();
         }
     }"""
-            content = content.replace(props_anchor, props_block, 1)
-            content = content.replace(
-                "onPerOptChangedChanged: {\n",
-                "onPerOptChangedChanged: {\n        background.syncAnimatedLinuxConfig();\n",
-                1,
-            )
+            cur_opt_anchor = "    property var curOpt:"
+            start = content.find(props_anchor)
+            if start != -1:
+                rel_end = content.find(cur_opt_anchor, start)
+                if rel_end != -1:
+                    content = content[:start] + props_block + "\n\n" + content[rel_end:]
+                else:
+                    content = content.replace(props_anchor, props_block, 1)
+
+            per_opt_start = "    onPerOptChangedChanged: {"
+            per_opt_read = "        pyext.read_wallpaper_config(workshopid)"
+            p_start = content.find(per_opt_start)
+            if p_start != -1:
+                p_end = content.find(per_opt_read, p_start)
+                if p_end != -1:
+                    content = (
+                        content[:p_start]
+                        + "    onPerOptChangedChanged: {\n        background.syncAnimatedLinuxConfig();\n"
+                        + content[p_end:]
+                    )
+
             if "!background.userPaused" not in content and "!userPaused" not in content:
                 content = content.replace(
                     "property bool   ok: !windowModel.reqPause",
                     "property bool   ok: !background.userPaused && !windowModel.reqPause",
                     1,
                 )
-            content = content.replace(
-                "    function autoPause() {\n        background.ok",
-                "    function autoPause() {\n        if (!backendLoader.item) return;\n        background.ok",
-                1,
-            )
+            if "if (!backendLoader.item) return;" not in content:
+                content = content.replace(
+                    "    function autoPause() {\n        background.ok",
+                    "    function autoPause() {\n        if (!backendLoader.item) return;\n        background.ok",
+                    1,
+                )
             content = content.replace("lauchPauseTimer.start();", "background.autoPause();", 1)
             content = content.replace(
-                "    Component.onCompleted: {\n",
-                "    Component.onCompleted: {\n        background.syncAnimatedLinuxConfig();\n",
-                1,
+                "        Component.onCompleted: {\n        background.syncAnimatedLinuxConfig();\n",
+                "        Component.onCompleted: {\n",
             )
+            bg_completed = "    Component.onCompleted: {\n        // load first backend"
+            bg_completed_patched = "    Component.onCompleted: {\n        background.syncAnimatedLinuxConfig();\n        // load first backend"
+            if bg_completed in content and bg_completed_patched not in content:
+                content = content.replace(bg_completed, bg_completed_patched, 1)
             with open(main_qml, "w", encoding="utf-8") as f:
                 f.write(content)
-            print("[Installer] Patched Catsout main.qml (V3)")
+            print("[Installer] Patched Catsout main.qml (V5)")
 
     if os.path.isfile(mpv_qml):
         with open(mpv_qml, "w", encoding="utf-8") as f:

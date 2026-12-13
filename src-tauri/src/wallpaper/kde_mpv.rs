@@ -6,7 +6,7 @@ use crate::new_host_command;
 use std::path::Path;
 
 const CATSOUT_PLUGIN_ID: &str = "com.github.catsout.wallpaperEngineKde";
-const PATCH_MARKER: &str = "// ANIMATED_LINUX_PATCH_V4";
+const PATCH_MARKER: &str = "// ANIMATED_LINUX_PATCH_V5";
 
 pub const MPV_BACKEND_QML: &str = r##"// ANIMATED_LINUX_PATCH_V4
 import QtQuick 2.15
@@ -394,6 +394,7 @@ impl KdePlasmaMpvBackend {
             let needs_reset = std::fs::read_to_string(&main_qml)
                 .map(|c| {
                     !c.contains(PATCH_MARKER)
+                        || c.matches("property int    blurMode:").count() > 1
                         || c.matches("property bool   restartOnResume:").count() > 1
                         || c.matches("property bool   userPaused:").count() > 1
                 })
@@ -498,7 +499,13 @@ impl KdePlasmaMpvBackend {
     }
 
     pub(crate) fn patch_main_qml(qml: &str) -> String {
-        if qml.contains(PATCH_MARKER) {
+        let has_duplicates = qml.matches("property int    blurMode:").count() > 1
+            || qml.matches("property bool   inactiveBlack:").count() > 1
+            || qml.matches("property bool   inactiveBlur:").count() > 1
+            || qml.matches("property int    blurRadius:").count() > 1
+            || qml.matches("property bool   restartOnResume:").count() > 1
+            || qml.matches("property bool   userPaused:").count() > 1;
+        if qml.contains(PATCH_MARKER) && !has_duplicates {
             return qml.to_string();
         }
         let mut out = qml.to_string();
@@ -515,7 +522,7 @@ impl KdePlasmaMpvBackend {
         let props_anchor = "    property int    pauseBatPercent: wallpaper.configuration.PauseBatPercent";
         let props_block = concat!(
             "    property int    pauseBatPercent: wallpaper.configuration.PauseBatPercent\n",
-            "    // ANIMATED_LINUX_PATCH_V4\n",
+            "    // ANIMATED_LINUX_PATCH_V5\n",
             "    property int    blurMode: 5\n",
             "    property bool   inactiveBlack: false\n",
             "    property bool   inactiveBlur: false\n",
@@ -557,14 +564,30 @@ impl KdePlasmaMpvBackend {
             "        }\n",
             "    }"
         );
-        out = out.replacen(props_anchor, props_block, 1);
 
-        // Hook PerOptChanged as an additional sync trigger.
-        out = out.replacen(
-            "onPerOptChangedChanged: {\n",
-            "onPerOptChangedChanged: {\n        background.syncAnimatedLinuxConfig();\n",
-            1,
-        );
+        // Replace the entire slice between pauseBatPercent and curOpt so prior patch versions never stack.
+        let cur_opt_anchor = "    property var curOpt:";
+        if let Some(start) = out.find(props_anchor) {
+            if let Some(rel_end) = out[start..].find(cur_opt_anchor) {
+                let end = start + rel_end;
+                out.replace_range(start..end, &format!("{}\n\n", props_block));
+            } else {
+                out = out.replacen(props_anchor, props_block, 1);
+            }
+        }
+
+        // Normalize onPerOptChangedChanged so legacy V3 assignments are not duplicated alongside syncAnimatedLinuxConfig().
+        let per_opt_start = "    onPerOptChangedChanged: {";
+        let per_opt_read = "        pyext.read_wallpaper_config(workshopid)";
+        if let Some(start) = out.find(per_opt_start) {
+            if let Some(rel_end) = out[start..].find(per_opt_read) {
+                let end = start + rel_end;
+                out.replace_range(
+                    start..end,
+                    "    onPerOptChangedChanged: {\n        background.syncAnimatedLinuxConfig();\n",
+                );
+            }
+        }
 
         // Include !background.userPaused in the ok binding regardless of upstream version.
         if !out.contains("!background.userPaused") && !out.contains("!userPaused") {
@@ -576,17 +599,25 @@ impl KdePlasmaMpvBackend {
         }
 
         // Guard autoPause against null backendLoader.item and eliminate the 5s startup stall timer.
-        out = out.replacen(
-            "    function autoPause() {\n        background.ok",
-            "    function autoPause() {\n        if (!backendLoader.item) return;\n        background.ok",
-            1,
-        );
+        if !out.contains("if (!backendLoader.item) return;") {
+            out = out.replacen(
+                "    function autoPause() {\n        background.ok",
+                "    function autoPause() {\n        if (!backendLoader.item) return;\n        background.ok",
+                1,
+            );
+        }
         out = out.replacen("lauchPauseTimer.start();", "background.autoPause();", 1);
-        out = out.replacen(
-            "    Component.onCompleted: {\n",
-            "    Component.onCompleted: {\n        background.syncAnimatedLinuxConfig();\n",
-            1,
+
+        // Remove any misplaced sync call injected into hookTimer by V4 and place it in background.Component.onCompleted.
+        out = out.replace(
+            "        Component.onCompleted: {\n        background.syncAnimatedLinuxConfig();\n",
+            "        Component.onCompleted: {\n",
         );
+        let bg_completed = "    Component.onCompleted: {\n        // load first backend";
+        let bg_completed_patched = "    Component.onCompleted: {\n        background.syncAnimatedLinuxConfig();\n        // load first backend";
+        if out.contains(bg_completed) && !out.contains(bg_completed_patched) {
+            out = out.replacen(bg_completed, bg_completed_patched, 1);
+        }
 
         out
     }
